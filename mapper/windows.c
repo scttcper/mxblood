@@ -186,20 +186,21 @@ int mx_open(bool idle, bool probe) {
     stop = CreateEventW(NULL, TRUE, FALSE, idle ? TEST_STOP : probe ? NULL : L"Local\\MXBlood.Stop");
     reload = CreateEventW(NULL, FALSE, FALSE, idle || probe ? NULL : L"Local\\MXBlood.Reload");
     if (!stop || !reload) goto failed;
-    if (idle) return 0;
-    if (!probe) {
+    if (!idle && !probe) {
         mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 8, L"Local\\MXBlood.Status");
         if (!mapping) goto failed;
         status = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, 8);
         if (!status) goto failed;
     }
     WNDCLASSW wc = { .lpfnWndProc = messages, .hInstance = GetModuleHandleW(NULL),
-                     .lpszClassName = L"MXBlood.Shortcuts" };
+                     .lpszClassName = idle ? L"MXBlood.Test.Shortcuts" : L"MXBlood.Shortcuts" };
     if (!RegisterClassW(&wc)) goto failed;
     // A hidden top-level window receives session and power broadcasts.
     window = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"MXBlood Shortcuts", WS_POPUP,
                              0, 0, 0, 0, NULL, NULL, wc.hInstance, NULL);
     if (!window) goto failed;
+    // Exercise the installer's WM_CLOSE path without opening a mouse.
+    if (idle) return 0;
     DEV_BROADCAST_DEVICEINTERFACE_W filter = { .dbcc_size = sizeof(filter),
                                                .dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE };
     HidD_GetHidGuid(&filter.dbcc_classguid);

@@ -1,0 +1,113 @@
+namespace mxmap
+
+// Only Bluetooth variants that share the control layout in main.blood.
+// These model tags are internal. Tag 4 identifies the 3S.
+pub const LOGITECH: i32 = 0x046d
+// Presentation order only. Storage uses model_index regardless of this order.
+pub const MODELS: [u8; 2] = [4, 3]
+
+@derive(Copy)
+pub struct Product { pid: i32, model: u8 }
+
+pub fn products() -> [Product; 3] {
+    [
+        Product { pid: 0xb023, model: 3 },
+        Product { pid: 0xb034, model: 4 },
+        Product { pid: 0xb043, model: 4 }
+    ]
+}
+
+pub fn model_for_pid(pid: i32) -> u8 {
+    for product in products() {
+        if product.pid == pid && model_index(product.model).is_some() { return product.model }
+    }
+    0
+}
+
+pub fn name(model: u8) -> str {
+    match model {
+        3 => "MX Master 3"
+        4 => "MX Master 3S"
+        _ => "Unknown mouse"
+    }
+}
+
+// These slot numbers belong to MXP1 and the status word. Unknown devices
+// must never select a real profile or overwrite the profile support flag.
+pub fn model_index(model: u8) -> Option<u64> {
+    match model {
+        3 => .Some(0)
+        4 => .Some(1)
+        _ => .None
+    }
+}
+
+pub fn model_bit(model: u8) -> u8 {
+    let .Some(index) = model_index(model) else { return 0 }
+    1 << index.to_u8()
+}
+
+pub fn device_byte(word: u64, model: u8) -> u64 {
+    let .Some(index) = model_index(model) else { return 0 }
+    (word >> (index * 8)) & 255
+}
+
+// Two physical mice can share one card. Show the lower known battery
+// level regardless of attachment order. Zero means telemetry is absent.
+pub fn with_device(word: u64, model: u8, charge: u8) -> u64 {
+    let .Some(index) = model_index(model) else { return word }
+    let old = device_byte(word, model)
+    let next = 128 | charge.to_u64()
+    if old > 128 && (charge == 0 || old <= next) { return word }
+    word ^ ((old ^ next) << (index * 8))
+}
+
+test "each Bluetooth PID has one mapping to a supported profile slot" {
+    for product in products() {
+        let count: u64 = 0
+        for item in products() { if product.pid == item.pid { count += 1 } }
+        assert count == 1 && model_for_pid(product.pid) == product.model
+        let listed = false
+        for model in MODELS { if model == product.model { listed = true } }
+        assert listed && model_index(product.model).is_some()
+    }
+    assert model_for_pid(0xffff) == 0 && model_bit(0) == 0
+    assert model_bit(3) == 1 && model_bit(4) == 2
+    for model in MODELS {
+        assert name(model) != "Unknown mouse"
+        let matched = false
+        for item in products() { if item.model == model { matched = true } }
+        assert matched
+    }
+}
+
+test "each model has a unique MXP1 selection and a separate status byte" {
+    let used: u8 = 0
+    for model in MODELS {
+        let index = model_index(model).get()?
+        let bit = model_bit(model)
+        assert index < Profiles {}.selected.len() && private_id(model) < FIRST_NAMED
+        assert (used & bit) == 0 && (PROFILE_SUPPORT & (255u64 << (index * 8))) == 0
+        used |= bit
+    }
+}
+
+test "unknown tags never alias the 3S or the profile support flag" {
+    let value = with_device(PROFILE_SUPPORT, 4, 64)
+    for m in [0u8, 1, 5, 255] {
+        assert model_index(m).is_none() && model_bit(m) == 0
+        assert with_device(value, m, 22) == value && device_byte(value, m) == 0
+        assert !can_select(Profiles {}, m, 0)
+    }
+}
+
+test "duplicate models preserve charge and the other model and profile bits" {
+    let base = with_device(PROFILE_SUPPORT, 3, 48)
+    assert base == PROFILE_SUPPORT + 176
+    let both = with_device(base, 4, 55)
+    assert both == base + (183 << 8)
+    assert with_device(both, 4, 0) == both
+    assert with_device(with_device(base, 4, 0), 4, 55) == both
+    assert with_device(both, 4, 20) == with_device(with_device(base, 4, 20), 4, 55)
+    assert device_byte(with_device(both, 4, 20), 4) == 148
+}

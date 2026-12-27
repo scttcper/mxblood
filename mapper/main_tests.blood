@@ -1,0 +1,141 @@
+namespace mapper
+
+// Empty notification tokens and .Idle keep the tests local. No manager opens
+// and no output reports, access requests or shortcuts leave the process.
+test "idle waits have no timer and stop at the earliest setup or probe deadline" {
+    provide { Mac } {
+        let a = Agent { mode: .Idle }
+        assert next_wait(mut a, 20.0, 0.0) == 0.0
+        assert next_wait(mut a, 20.0, 3.0) == 3.0
+        a.devices[0] = Mouse { model: 4, expires: 24.0 }
+        a.devices[1] = Mouse { model: 3, expires: 22.0 }
+        assert next_wait(mut a, 20.0, 0.0) == 2.0
+        assert next_wait(mut a, 20.0, 1.0) == 1.0
+        assert next_wait(mut a, 22.0, 0.0) == 2.0
+        assert a.devices[1].failed && pending(a)
+        a.devices[0].ready = true
+        assert next_wait(mut a, 25.0, 0.0) == 0.0
+        assert !pending(a) && !a.devices[0].failed
+    }
+}
+
+test "late discovery gives each enabled control a full acknowledgement window" {
+    let d = Mouse { model: 4, attempts: 2, expires: 4.0 }
+    let actions = mxmap.defaults()
+    advance_setup(mut d, actions, 9, 3.75)
+    assert d.feature == 9 && d.pending == 0 && d.expires == 7.75
+    advance_setup(mut d, actions, 9, 5.0)
+    assert d.pending == 1 && d.expires == 9.0
+    advance_setup(mut d, actions, 9, 7.0)
+    assert d.pending == 4 && d.expires == 11.0
+    advance_setup(mut d, actions, 9, 9.0)
+    assert d.pending == 5
+}
+
+test "discovery retries stop at the limit or on the first HID response" {
+    let d = Mouse { model: 4, attempts: 1 }
+    assert can_retry(d)
+    d.attempts = 2
+    assert can_retry(d)
+    d.attempts = 3
+    assert !can_retry(d)
+    d.attempts = 1
+    d.feature = 9
+    assert !can_retry(d)
+    d.feature = 0
+    d.failed = true
+    assert !can_retry(d)
+}
+
+test "a software-only edit keeps both active devices and battery readings" {
+    provide { Mac } {
+        let a = Agent { mode: .Idle, mappings: [mxmap.defaults(); 2] }
+        a.devices[0] = Mouse { model: 3, ready: true, feature: 8, charge: 48 }
+        a.devices[1] = Mouse { model: 4, ready: true, feature: 9, charge: 55 }
+        let next = a.mappings
+        next[0][0] = 7
+        next[1][0] = 8
+        reload_mappings(mut a, next)
+        assert a.mappings[0][0] == 7 && a.mappings[1][0] == 8
+        assert a.devices[0].ready && a.devices[0].feature == 8 && a.devices[0].charge == 48
+        assert a.devices[1].ready && a.devices[1].feature == 9 && a.devices[1].charge == 55
+    }
+}
+
+// This budget covers application of a parsed profile. File I/O and the
+// operating system's event queue are measured separately.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn replay_edits(mut a: Agent, count: u64) -> u64 needs { Mac } {
+    let applied: u64 = 0
+    for i in 0..count {
+        let next = a.mappings
+        next[1][0] = if i % 2 == 0 { 7 } else { 1 }
+        reload_mappings(mut a, next)
+        if a.mappings == next && a.devices[0].ready && next_wait(mut a, 1.0, 0.0) == 0.0 {
+            applied += 1
+        }
+    }
+    applied
+}
+
+test "ten thousand shortcut swaps need no Blood heap allocations, buffer copies or timers" {
+    provide { Mac } {
+        let a = Agent { mode: .Idle, mappings: [mxmap.defaults(); 2] }
+        a.devices[0] = Mouse { model: 4, ready: true, feature: 9, charge: 55 }
+        a.devices[0].state[0] = 1
+        assert replay_edits(mut a, 10_000) == 10_000
+        assert a.devices[0].state[0] == 1 && a.mappings == [mxmap.defaults(); 2]
+    }
+}
+
+test "switching an offline mouse never resets the connected mouse or its gesture" {
+    provide { Mac } {
+        let a = Agent { mode: .Idle, mappings: [mxmap.defaults(); 2] }
+        a.devices[0] = Mouse { model: 4, ready: true, feature: 9, charge: 55 }
+        a.devices[0].state[4] = 1
+        a.devices[0].state[5] = 20
+        let next = a.mappings
+        next[0][2] = 7
+        next[0][4] = 10
+        reload_mappings(mut a, next)
+        assert a.devices[0].ready && a.devices[0].feature == 9 && a.devices[0].charge == 55
+        assert a.devices[0].state[5] == 20 && a.devices[0].state[7] == 0
+        assert a.mappings[0][2] == 7 && a.mappings[1] == mxmap.defaults()
+    }
+}
+
+test "switching one profile mid-press suppresses only its release in reverse attachment order" {
+    provide { Mac } {
+        let a = Agent { mode: .Idle, mappings: [mxmap.defaults(); 2] }
+        a.devices[0] = Mouse { model: 4, ready: true, feature: 9 }
+        a.devices[1] = Mouse { model: 3, ready: true, feature: 8 }
+        for i in 0..2 { a.devices[i].state[4] = 1 }
+        let next = a.mappings
+        next[0][4] = 8
+        reload_mappings(mut a, next)
+        assert a.devices[0].state[7] == 0 && a.devices[1].state[7] == 4
+        let b: [u8; 20] = [0; 20]
+        b[0] = 17
+        for i in 0..2 {
+            let d = a.devices[i]
+            b[2] = d.feature
+            let actions = a.mappings[mxmap.model_index(d.model).get()?]
+            assert mxmap.input(d.feature, b, mut d.state, actions) == (if i == 0 { 3 } else { 0 })
+            b[5] = 195
+            assert mxmap.input(d.feature, b, mut d.state, actions) == 0
+            b[5] = 0
+            assert mxmap.input(d.feature, b, mut d.state, actions) == (if i == 0 { 3 } else { 8 })
+        }
+    }
+}
+
+test "revocation stops dispatch and retains the device for native button restoration" {
+    let a = Agent {}
+    a.devices[0] = Mouse { model: 4, ready: true, feature: 9 }
+    assert can_post(mut a, true) && a.state == .Running
+    assert !can_post(mut a, false) && a.state == .Denied
+    assert a.devices[0].ready && a.devices[0].feature == 9
+    assert !can_post(mut a, true) && a.state == .Denied
+    a.state = .Paused
+    assert !can_post(mut a, true) && a.state == .Paused
+}

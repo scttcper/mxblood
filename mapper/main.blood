@@ -1,0 +1,231 @@
+namespace mapper
+
+@c_fn("mx_stop")
+pub fn stop(ctx: std.ffi.MutPtr<Agent>) {
+    provide { std.Unsafe, Mac } {
+        let a = ctx.read()
+        if a.state == .Running { a.state = .Paused }
+        ctx.write(a)
+        Mac.wake(Mac.loop_main())
+    }
+}
+
+@c_fn("mx_reload")
+pub fn reload(ctx: std.ffi.MutPtr<Agent>) {
+    provide { std.Unsafe, Mac } {
+        let a = ctx.read()
+        a.reload = true
+        ctx.write(a)
+        Mac.wake(Mac.loop_main())
+    }
+}
+
+priv fn listen(sig: i32, ctx: std.ffi.MutPtr<Agent>, fn_ptr: std.ffi.CFn<fn(std.ffi.MutPtr<Agent>) -> ()>) -> Ref needs { Driver } {
+    // SIG_IGN lets dispatch deliver outside the signal handler.
+    let _ = Driver.signal(sig, 1)
+    let source = Driver.source(Driver.signal_type(), sig.to_u64(), 0, Driver.queue())
+    Driver.set_context(source, ctx)
+    Driver.handler(source, fn_ptr)
+    Driver.resume(source)
+    source
+}
+
+priv fn unlisten(source: Ref) needs { Driver } {
+    Driver.cancel(source)
+    Driver.release(source)
+}
+
+priv fn token(name: std.ffi.CStr) -> i32 needs { Mac } {
+    let out: [i32; 1] = [-1]
+    if Mac.token(name, mut out) == 0 { out[0] } else { -1 }
+}
+
+// Use the existing HOME string and a static relative path. The usual login
+// path needs no temporary strings or directory creation.
+priv fn enter_settings() -> bool needs { Mac, std.sys.Fs } {
+    let .Some(home) = Mac.getenv(c"HOME") else { return false }
+    if Mac.chdir(home) != 0 { return false }
+    let dir = c"Library/Application Support/MXMap"
+    if Mac.chdir(dir) == 0 { return true }
+    std.sys.Fs.make_dir_all("Library/Application Support/MXMap") catch {
+        std.sys.IoError { .. } => return false
+    }
+    Mac.chdir(dir) == 0
+}
+
+priv fn reload_mappings(mut a: Agent, next: [[u8; 9]; 2]) needs { Mac } {
+    let restarted = false
+    for i in 0..2 {
+        let .Some(model) = mxmap.model_index(a.devices[i].model) else { continue }
+        let old = a.mappings[model]
+        if old == next[model] { continue }
+        if a.devices[i].ready && mxmap.same_diversion(old, next[model]) {
+            mxmap.update_gesture(mut a.devices[i].state, old, next[model])
+        } else {
+            restore(a.devices[i], old, a.mode)
+            begin(mut a.devices[i])
+            restarted = true
+        }
+    }
+    a.mappings = next
+    if restarted { refresh(a) }
+}
+
+// Zero means the loop can sleep until a callback wakes it. A probe passes
+// its remaining duration, which a pending request can shorten.
+priv fn next_wait(mut a: Agent, now: f64, timeout: f64) -> f64 needs { Mac } {
+    let wait = timeout
+    for i in 0..2 {
+        let d = a.devices[i]
+        if d.ready || d.failed { continue }
+        let .Some(index) = mxmap.model_index(d.model) else { continue }
+        if d.expires <= now {
+            if a.mode == .Live && can_retry(d) {
+                discover(mut a.devices[i], now)
+            } else {
+                reject(mut a.devices[i], a.mappings[index], a.mode)
+            }
+            if a.devices[i].failed { refresh(a); continue }
+        }
+        let remaining = a.devices[i].expires - now
+        if wait == 0.0 || wait > remaining { wait = remaining }
+    }
+    wait
+}
+
+priv fn serve(ctx: std.ffi.MutPtr<Agent>, mode: Mode) -> u8 needs { Driver, Mac, std.Unsafe, std.sys.Fs, std.sys.Stdio } {
+    // The live reload notification is registered before this read. A save
+    // during login is either already visible here or has a reload queued.
+    if mode != .Probe {
+        let a = ctx.read()
+        a.mappings = mxmap.load_mappings()
+        ctx.write(a)
+    }
+    let manager = Mac.manager(.None, 0)
+    defer Mac.release(manager)
+    match_mice(manager)
+    let runloop = Mac.loop_main()
+    let default_mode = Mac.default_mode().read()
+    if mode != .Idle {
+        Driver.on_attach(manager, Driver.attached(), ctx)
+        Driver.on_remove(manager, Driver.removed(), ctx)
+        Driver.on_report(manager, Driver.report(), ctx)
+        if Mac.open(manager, 0) != 0 {
+            status(ctx.read().status_fd, .HidFailed)
+            return 3
+        }
+    }
+    defer { if mode != .Idle { let _ = Mac.close(manager, 0) } }
+    Mac.schedule(manager, runloop, default_mode)
+    defer Mac.unschedule(manager, runloop, default_mode)
+    let end = now_seconds() + 3.0
+    loop {
+        let a = ctx.read()
+        let now = now_seconds()
+        if a.state != .Running || (mode == .Probe && now >= end) { break }
+        // Only a probe or an outstanding HID request needs a timer. All normal
+        // wakeups (including shutdown and profile changes) call CFRunLoopStop.
+        let timeout = if mode == .Probe { end - now } else { 0.0 }
+        if a.reload && !pending(a) {
+            a.reload = false
+            let next = mxmap.load_mappings(a.mappings)
+            reload_mappings(mut a, next)
+        }
+        let wait = next_wait(mut a, now, timeout)
+        ctx.write(a)
+        if a.reload && !pending(a) { continue }
+        if wait == 0.0 { Mac.run_until_stopped() }
+        else { let _ = Mac.run(default_mode, wait, false) }
+    }
+    let a = ctx.read()
+    let found = false
+    for d in a.devices {
+        let .Some(index) = mxmap.model_index(d.model) else { continue }
+        if d.ready {
+            found = true
+            if mode == .Probe {
+                std.sys.Stdio.eprintln("${mxmap.name(d.model)} · feature ${d.feature} · battery ${d.charge}")
+            }
+        }
+        restore(d, a.mappings[index], mode)
+    }
+    if mode == .Probe && !found { return 4 }
+    status(a.status_fd, if a.state == .Denied { .Denied } else { .Stopped })
+    0
+}
+
+// A status read takes a short shared lock. Give that reader time to
+// finish without ever blocking on an already-running helper.
+priv fn own_session(fd: i32) -> bool needs { Mac } {
+    for attempt in 0..5 {
+        if attempt > 0 { let _ = Mac.sleep_us(20_000) }
+        if Mac.lock(fd, 6) == 0 { return true }
+    }
+    false
+}
+
+priv fn run(mode: Mode) -> u8 needs { Driver, Mac, std.Unsafe, std.sys.Fs, std.sys.Stdio } {
+    let .Some(ctx) = Driver.context(1, std.mem.size_of<Agent>()) else { return 5 }
+    defer Driver.dispose(ctx)
+    let a = Agent { mode }
+    let file: Option<Ref> = .None
+    if mode != .Probe {
+        if mode == .Live && !enter_settings() { return 5 }
+        file = Mac.file(c"session", c"r+")
+        if file.is_none() { file = Mac.file(c"session", c"a+") }
+        let .Some(f) = file else { return 5 }
+        a.status_fd = Mac.fd(f)
+        if !own_session(a.status_fd) {
+            let _ = Mac.close_file(f)
+            return 0
+        }
+    }
+    defer { if file is .Some(f) { let _ = Mac.close_file(f) } }
+    if mode == .Live && !Mac.allowed() {
+        status(a.status_fd, .Denied)
+        // A login item must stay silent and avoid launchd restarts on denial.
+        return 0
+    }
+    if mode == .Live {
+        a.devices_token = token(c"local.mxmap.devices")
+    }
+    ctx.write(a)
+    refresh(a)
+    let term = listen(15, ctx, Driver.stop())
+    let interrupt = listen(2, ctx, Driver.stop())
+    defer unlisten(term)
+    defer unlisten(interrupt)
+    if mode != .Live { return serve(ctx, mode) }
+    let halt = listen(30, ctx, Driver.stop())
+    let change = listen(31, ctx, Driver.reload())
+    defer unlisten(halt)
+    defer unlisten(change)
+    let control: [i32; 2] = [-1, -1]
+    let _ = Driver.notify(c"local.mxmap.stop", 30, mut control)
+    let _ = Driver.notify(c"local.mxmap.reload", 31, mut control[1..2])
+    defer { for t in control { if t >= 0 { let _ = Mac.cancel(t) } } }
+    serve(ctx, mode)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Mac, Driver, std.Unsafe } {
+        let args = std.os.args()
+        if args.is_empty() { return run(.Live) }
+        if args.len() == 1 {
+            if args[0] == "--probe" { return run(.Probe) }
+            if args[0] == "--idle-test" { return run(.Idle) }
+            if args[0] == "--check-access" {
+                // Installation diagnostics only. Never request access or open a device.
+                let granted = Mac.allowed()
+                std.sys.Stdio.eprintln(if granted { "Allowed" } else { "Approval required" })
+                return if granted { 0 } else { 1 }
+            }
+            if args[0] == "--request-access" {
+                if !Mac.allowed() { let _ = Mac.request_access() }
+                return run(.Live)
+            }
+            if args[0].starts_with("-psn_") { return run(.Live) }
+        }
+        64
+    }
+}

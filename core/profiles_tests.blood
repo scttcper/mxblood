@@ -1,0 +1,60 @@
+namespace mxmap
+
+test "profiles load old shortcuts unchanged and follow each model on relaunch" {
+    provide { std.sys.MemFs } {
+        let legacy = defaults()
+        legacy[0] = 7
+        std.sys.Fs.write("profile", [7, 2, 0, 0, 3, 3, 4, 5, 6])?
+        assert load_mappings() == [legacy, legacy]
+        let p = Profiles { selected: [0, 2], private_used: 2 }
+        p.entries[0].actions = legacy
+        p.entries[2].actions[0] = 8
+        p.entries[2].gestures[6] = 11
+        let bytes = encode_profiles(p)
+        assert decode_profiles(bytes.view_of()) == .Some(move p)
+        std.sys.Fs.write("profiles", bytes)?
+        let last = load_mappings()
+        assert last[0] == legacy && last[1][0] == 8
+        std.sys.Fs.write("profiles", [0, 1])?
+        assert load_mappings(last) == last
+        assert load_mappings() == [defaults(); 2]
+        std.sys.Fs.write("profiles", Vec.filled<u8>(1225, 1))?
+        assert load_mappings(last) == last
+    }
+}
+
+test "corrupt, crossed or incomplete profile selections cannot send other actions" {
+    let p = Profiles { count: 4, selected: [3, 3] }
+    p.entries[3].label[0] = 65
+    p.entries[3].length = 1
+    let b = encode_profiles(p)
+    assert decode_profiles(b.view_of()) == .Some(move p)
+    for i in 0..b.len() { assert decode_profiles(b[0..i]).is_none() }
+    let invalid: [(u64, u8); 13] = [
+        (0, 0), (3, 50), (4, 2), (5, 4), (6, 4), (7, 1), (6, 2),
+        (6, 1), (7, 2), (8, 17), (17, 255), (218, 46), (219, 255)
+    ]
+    for (i, value) in invalid {
+        let original = b[i]
+        b[i] = value
+        assert decode_profiles(b.view_of()).is_none()
+        b[i] = original
+    }
+    b.push(0)
+    assert decode_profiles(b.view_of()).is_none()
+}
+
+test "damaged legacy data never merges two private mappings" {
+    provide { std.sys.MemFs } {
+        let last = [defaults(); 2]
+        last[0][0] = 7
+        last[1][0] = 8
+        assert load_mappings(last) == [defaults(); 2]
+        std.sys.Fs.write("profile", [1, 2])?
+        assert load_mappings(last) == last
+        std.sys.Fs.write("profile", [1, 2, 0, 0, 3, 3, 4, 5, 255])?
+        assert load_mappings(last) == last
+        std.sys.Fs.write("profile", Vec.filled<u8>(1024, 8))?
+        assert load_mappings(last) == last
+    }
+}

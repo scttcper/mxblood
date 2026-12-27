@@ -1,0 +1,45 @@
+namespace editor
+
+// Render a repeatable example without consulting the host’s Bluetooth list,
+// profiles, login item or running shortcut helper.
+priv fn preview(mut s: State, args: Vec<str>) {
+    s.devices = Inventory { known: 3, connected: 2 }
+    s.active = true
+    s.device_status = mxmap.with_device(mxmap.PROFILE_SUPPORT, 4, 55)
+    s.report = .Connected
+    s.login = 1
+    s.list = args.contains("--list")
+    s.picker = args.contains("--picker")
+    if args.contains("--setup") { s.page = .Setup }
+    if args.contains("--settings") { s.page = .Settings }
+    if args.contains("--add") { s.page = .Add }
+    if args.contains("--guide") { s.page = .Guide }
+    if args.contains("--offline") { s.model = 3 }
+    if args.contains("--fresh") || args.contains("--denied") || args.contains("--paused") {
+        s.active = false
+        s.report = if args.contains("--denied") { .Denied } else if args.contains("--paused") { .Stopped } else { .Unknown }
+        s.login = 0
+        s.onboarding = s.page == .Guide
+    }
+    if args.contains("--failed") {
+        s.active = false
+        s.report = .HidFailed
+    }
+    if args.contains("--empty") {
+        s.devices = Inventory {}
+        s.device_status = 0
+    }
+    if args.contains("--named") || args.contains("--long-profile") {
+        let long = args.contains("--long-profile")
+        let title = if long { "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW" } else { "Work" }
+        s.profiles.count = 4
+        s.profiles.entries[3] = named_entry(mxmap.Profile {}, title)
+        s.profiles.selected = if long { [3, 3] } else { [0, 3] }
+    }
+    if args.contains("--alert") { s.error = "Couldn’t update your shortcuts. Try again." }
+    if args.contains("--edited") {
+        s.undo = .Some(current(s))
+        let id = selected(s)
+        s.profiles.entries[id].actions = [5, 5, 5, 5, 5, 5, 5, 5, 5]
+    }
+}

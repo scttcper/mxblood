@@ -1,0 +1,5 @@
+Package {
+    name: "compat"
+    entry: "compat.main"
+    deps: [Dep { name: "mxmap" }]
+}

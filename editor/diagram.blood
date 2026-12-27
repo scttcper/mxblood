@@ -1,0 +1,138 @@
+namespace editor
+
+@derive(Copy)
+priv struct Diagram {
+    w: f32
+    h: f32
+    photo_w: f32
+    photo_h: f32
+    box_w: f32
+    inset: f32
+}
+
+@derive(Copy)
+priv struct Link {
+    x: f32
+    y: f32
+    pin: ui.canvas.Pt
+    left: bool
+}
+
+priv fn diagram_size(w: f32, h: f32) -> Diagram {
+    let inset = std.num.min<f32>(36.0, w * 0.032)
+    let box_w = std.num.max<f32>(164.0, std.num.min<f32>(182.0, w * 0.222))
+    let photo_w = std.num.min<f32>((h - 42.0) * 636.0 / 1024.0, w - (box_w + inset + 18.0) * 2.0)
+    let photo_h = photo_w * 1024.0 / 636.0
+    Diagram { w, h, photo_w, photo_h, box_w, inset }
+}
+
+// Anchors are in the original 636 x 1024 artwork, not window coordinates.
+priv fn link(d: Diagram, slot: u64) -> Link {
+    let (px, py, level, left): (f32, f32, f32, bool) = match slot {
+        0 => (270.0, 568.0, 0.50, true)
+        1 => (235.0, 451.0, 0.24, true)
+        2 => (434.0, 203.0, 0.22, false)
+        3 => (505.0, 384.0, 0.48, false)
+        4 => (49.0, 611.0, 0.76, true)
+        _ => (314.0, 480.0, 0.74, false)
+    }
+    let x = if left { d.inset } else { d.w - d.inset - d.box_w }
+    let y = d.h * 0.5 + (level - 0.5) * d.photo_h
+    let pin = ui.canvas.Pt.new((d.w - d.photo_w) * 0.5 + px * d.photo_w / 636.0, (d.h - d.photo_h) * 0.5 + py * d.photo_h / 1024.0)
+    Link { x, y, pin, left }
+}
+
+priv fn trace(mut c: ui.canvas.Ctx, d: Diagram, slot: u64, active: bool) {
+    let l = link(d, slot)
+    let from_x = if l.left { l.x + d.box_w } else { l.x }
+    let join_x = from_x + if l.left { 15.0 } else { -15.0 }
+    let join = ui.canvas.Pt.new(join_x, l.pin.y)
+    let style = ui.canvas.StrokeStyle {
+        width: if active { 2.0 } else { 1.0 }
+        ink: if active { blue() } else { ui.Color.srgb(148, 153, 166, 0.7) }
+        caps: ui.CAP_ROUND
+    }
+    c.line(ui.canvas.Pt.new(from_x, l.y), join, style)
+    c.line(join, l.pin, style)
+}
+
+priv fn offset(x: f32, y: f32) -> ui.Box {
+    ui.Box { h: .Fill, pad: ui.Insets { left: x, top: y } }
+}
+
+priv fn label_skin(mut v: ui.View<Msg>, selected: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if selected { highlight() } else { surface() })
+        border: .Some(if selected { blue() } else { line() })
+        hover_border: .Some(blue())
+        hover_bg: .Some(if selected { highlight() } else { ui.Color.srgb(249, 251, 255, 1.0) })
+        pressed_bg: .Some(highlight())
+        border_w: 1.0, radius: 8.0
+    })
+}
+
+priv fn callout(s: State, mut v: ui.View<Msg>, d: Diagram, slot: u64) {
+    let l = link(d, slot)
+    let selected = target(s.slot) == slot
+    let fg = if selected { blue() } else { ink() }
+    let gestures = slot == 4 && !single(actions(s))
+    let id: u8 = if slot == 9 { 0 } else { actions(s)[slot] }
+    let icon = if gestures { "arrow.up.and.down.and.arrow.left.and.right" } else { action_icon(slot, id) }
+    let label = if gestures { "5 directions" } else if slot == 9 { "Horizontal scroll" } else { assigned(s, slot) }
+    v.col("callout-$slot", offset(l.x, l.y - 30.0)) { mut v =>
+        v.col("item", ui.Box {
+            w: fixed(d.box_w), h: fixed(60.0), justify: .Center, pad: ui.Insets.xy(10.0, 0.0), gap: 4.0
+            style: label_skin(mut v, selected)
+        }) { mut v =>
+            text(mut v, "button", mxmap.control_name(slot), 12.5, ui.FACE_MEDIUM, muted())
+            v.row("mapping", ui.Box { gap: 3.0, align: .Center }) { mut v =>
+                symbol(mut v, "symbol", icon, 14.0, fg)
+                let size: f32 = if slot == 9 || (!gestures && id == 5) {
+                    if d.box_w < 171.0 { 12.0 } else { 12.5 }
+                } else if d.box_w < 171.0 { 13.0 } else { 14.0 }
+                text(mut v, "action", label, size, ui.FACE_MEDIUM, fg)
+                v.space()
+                symbol(mut v, "open", if slot == 9 { "info.circle" } else { "chevron.right" }, 10.0, muted())
+            }
+        }
+        v.on_click(.Select(slot))
+        v.describe(selection(selected), "${mxmap.control_name(slot)}, $label")
+    }
+    v.col("pin-$slot", offset(l.pin.x - 14.0, l.pin.y - 14.0)) { mut v =>
+        v.col("hit", ui.Box { w: fixed(28.0), h: fixed(28.0), align: .Center, justify: .Center }) { mut v =>
+            let size: f32 = if selected { 14.0 } else { 11.0 }
+            v.rect("point", ui.Box { w: fixed(size), h: fixed(size), style: v.style(ui.Style {
+                bg: .Some(if selected { blue() } else { ui.Color.srgb(45, 46, 51, 1.0) })
+                hover_bg: .Some(blue()), border_w: 1.0, border: .Some(surface()), radius: size * 0.5
+            }) })
+        }
+        v.on_click(.Select(slot))
+        v.describe(selection(selected), "Select ${mxmap.control_name(slot)}, $label")
+    }
+}
+
+priv fn diagram(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let d = diagram_size(w, h - 36.0)
+    let ids: [u64; 6] = [1, 0, 4, 2, 3, 9]
+    let selected = target(s.slot)
+    v.col("diagram", ui.Box { h: .Fill }) { mut v =>
+        profile_row(s, mut v, s.model)
+        // Keep pins, traces and artwork together as the inspector moves.
+        v.col("stage", ui.Box {
+            h: .Fill, align: .Center, justify: .Center
+            style: v.style(ui.Style { clip_children: true })
+        }) { mut v =>
+            v.stack("map", ui.Box.fixed(d.w, d.h)) { mut v =>
+                v.col("image", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    mouse_image(s, mut v, s.model, true, d.photo_h, false)
+                }
+                v.canvas("lines", ui.Size { w: d.w, h: d.h }) { mut c, _ =>
+                    for i in ids { if i != selected { trace(mut c, d, i, false) } }
+                    trace(mut c, d, selected, true)
+                }
+                v.decorative()
+                for slot in ids { callout(s, mut v, d, slot) }
+            }
+        }
+    }
+}

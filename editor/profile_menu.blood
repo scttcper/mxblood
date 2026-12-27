@@ -1,0 +1,198 @@
+namespace editor
+
+// The scene uses the model tag as its key, even when only one mouse is known.
+priv fn profile_control(s: State, model: u8) -> ui.Id {
+    let root = ui.key("root")
+    let parent = if s.page == .Setup { root.child("workspace").child("diagram") }
+        else if s.list { root.child("content").child("$model") }
+        else { root.child("content").child("grid").child("$model") }
+    parent.child("profile").child("choice")
+}
+
+// Use the same font as the selector. The menu and accessibility label always
+// get the full name, including any emoji that don't fit in the button.
+priv fn profile_label(mut v: ui.View<Msg>, name: str) -> str {
+    let font = ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM, explicit_face: true }
+    if v.measure_text(name, font) <= 153.0 { return name.clone() }
+    // A cold measure returns an estimate. Queue every candidate in one
+    // pass so even a run of wide glyphs fits on the first presented frame.
+    let limit = 153.0 - v.measure_text("…", font)
+    let end: u64 = 0
+    let cut: u64 = 0
+    while end < name.len() {
+        end = std.text.next_grapheme(name, end)
+        if v.measure_text(name[0..end], font) <= limit { cut = end }
+    }
+    "${name[0..cut]}…"
+}
+
+priv fn profile_row(s: State, mut v: ui.View<Msg>, model: u8) {
+    let detail = s.page == .Setup
+    let id = mxmap.active_id(s.profiles, model)
+    let title = if s.library_unavailable { "Unavailable" } else { profile_title(s.profiles, id) }
+    let shared = !s.library_unavailable && profile_shared(s, id)
+    let pad = if detail { ui.Insets { left: 24.0, right: 24.0, top: 10.0 } } else { ui.Insets.xy(19.0, 0.0) }
+    v.row("profile", ui.Box {
+        w: if !detail && s.list { fixed(380.0) } else { .Fill }
+        h: if detail { fixed(36.0) } else if s.list { .Fill } else { fixed(55.0) }
+        align: .Center, gap: 10.0, pad
+    }) { mut v =>
+        text(mut v, "label", "Profile", 13.0, ui.FACE_MEDIUM, muted())
+        let label = profile_label(mut v, title)
+        v.row("choice", ui.Box {
+            w: .Hug, h: fixed(29.0), gap: 11.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
+            style: v.style(ui.Style {
+                bg: .Some(surface()), border: .Some(line()), border_w: 1.0, radius: 7.0
+                hover_border: .Some(blue()), pressed_bg: .Some(highlight())
+            })
+        }) { mut v =>
+            text(mut v, "value", label, 13.0, ui.FACE_MEDIUM, ink())
+            symbol(mut v, "open", if s.library_unavailable { "arrow.clockwise" } else { "chevron.down" }, 10.0, muted())
+        }
+        v.on_click(if s.library_unavailable { .ReloadProfiles } else { .Profiles(model) })
+        v.describe(0, if s.library_unavailable { "Reload profiles for ${mxmap.name(model)}" }
+            else if shared { "Profile menu for ${mxmap.name(model)}, $title, Shared" }
+            else { "Profile menu for ${mxmap.name(model)}, $title" })
+        if shared {
+            v.row("shared", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                symbol(mut v, "link", "link", 13.0, muted())
+                text(mut v, "label", "Shared", 12.5, ui.FACE_REGULAR, muted())
+            }
+        }
+        if detail { v.space() }
+        if detail && s.undo.is_some() && s.error.is_empty() {
+            v.row("saved", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                symbol(mut v, "check", "checkmark", 12.0, green())
+                text(mut v, "label", "Saved", 13.0, ui.FACE_MEDIUM, muted())
+            }
+        }
+    }
+}
+
+priv fn menu_choice(menu: Object, events: Object, tag: i64, title: str, subtitle: str = "", checked: bool = false) needs { System } {
+    let item = System.command(menu, ns(title), System.selector(c"addObject:"), ns(""), System.item_count(menu))
+    System.set_target(item, events)
+    System.set_tag(item, tag)
+    if !subtitle.is_empty() { System.subtitle(item, ns(subtitle)) }
+    if checked { System.check(item, 1) }
+}
+
+priv fn menu_rule(menu: Object) needs { System } {
+    System.insert(menu, System.separator(System.menu_item_class()), System.item_count(menu))
+}
+
+priv const ADD_PROFILE: i64 = -1
+priv const RENAME_PROFILE: i64 = -2
+priv const DELETE_PROFILE: i64 = -3
+priv const DUPLICATE_PROFILE: i64 = -4
+
+priv fn build_profile_menu(s: State, model: u8, menu: Object, events: Object) needs { System } {
+    let active = mxmap.active_id(s.profiles, model)
+    for i in 0..s.profiles.count.to_u64() {
+        if !mxmap.can_select(s.profiles, model, i) { continue }
+        // Keep the picker about profiles. Sharing is visible beside the
+        // control. Only an actual legacy copy needs a scope restriction.
+        let hint = if i == mxmap.private_id(model) { "This device only" } else { "" }
+        menu_choice(menu, events, i.to_i64(), profile_title(s.profiles, i), hint, active == i)
+    }
+    menu_rule(menu)
+    let title = profile_title(s.profiles, active)
+    menu_choice(menu, events, ADD_PROFILE, "New Profile…", "Start fresh with MXBlood’s original shortcuts")
+    menu_choice(menu, events, DUPLICATE_PROFILE, "Duplicate “$title”…", "Copy the current buttons and gestures")
+    if active >= mxmap.FIRST_NAMED {
+        menu_rule(menu)
+        menu_choice(menu, events, RENAME_PROFILE, "Rename Profile…")
+        menu_choice(menu, events, DELETE_PROFILE, "Delete Profile…")
+    }
+}
+
+priv fn suggested_name(s: State, task: NameTask) -> str {
+    if task == .New { return "" }
+    let old = profile_title(s.profiles, selected(s))
+    if task == .Rename { return old }
+    for i in 1..mxmap.PROFILE_LIMIT {
+        let suffix = if i == 1 { " Copy" } else { " Copy $i" }
+        let end = old.len()
+        while end + suffix.len() > mxmap.NAME_LIMIT { end = std.text.prev_grapheme(old, end) }
+        let copy = "${old[0..end]}$suffix"
+        if name_problem(s.profiles, copy, s.profiles.count.to_u64()).is_empty() { return copy }
+    }
+    ""
+}
+
+priv fn ask_profile_name(mut s: State, task: NameTask) needs { System, Session, std.sys.Fs } {
+    if task != .Rename && s.profiles.count.to_u64() >= mxmap.PROFILE_LIMIT {
+        s.error = "Delete a named profile before creating another."
+        return
+    }
+    let alert = System.create(System.alert_class())
+    defer System.release(alert)
+    let old = profile_title(s.profiles, selected(s))
+    let (title, description, button) = match task {
+        .New => ("New Profile", "This device will start fresh with MXBlood’s original shortcuts. Your saved profiles won’t change.", "Create")
+        .Duplicate => ("Duplicate “$old”", "This device will use a separate copy of the current buttons and gestures.", "Duplicate")
+        .Rename => ("Rename “$old”", "The new name will appear wherever you use this profile.", "Rename")
+    }
+    System.message(alert, ns(title))
+    System.inform(alert, ns(description))
+    let field = System.text_field(System.text_field_class(), ns(suggested_name(s, task)))
+    System.field_size(field, WindowSize { w: 268.0, h: 24.0 })
+    System.placeholder(field, ns("Profile name"))
+    System.accessory(alert, field)
+    let _ = System.button(alert, ns(button))
+    let _ = System.button(alert, ns("Cancel"))
+    System.focus(System.window(alert), field)
+    loop {
+        if System.modal(alert) != 1000 { return }
+        let text = System.utf8(System.string_value(field)).to_str() ?? ""
+        let id = if task == .Rename { selected(s) } else { s.profiles.count.to_u64() }
+        let problem = name_problem(s.profiles, text.trim(), id)
+        if problem.is_empty() {
+            name_profile(mut s, text, task)
+            return
+        }
+        System.inform(alert, ns(problem))
+    }
+}
+
+priv fn confirm_delete(mut s: State) needs { System, Session, std.sys.Fs } {
+    let alert = System.create(System.alert_class())
+    defer System.release(alert)
+    let name = profile_title(s.profiles, selected(s))
+    System.message(alert, ns("Delete “$name”?"))
+    System.inform(alert, ns("Any device using this profile will switch to Default. This can’t be undone."))
+    let _ = System.button(alert, ns("Cancel"))
+    let remove = System.button(alert, ns("Delete"))
+    System.destructive(remove, true)
+    if System.modal(alert) == 1001 { delete_profile(mut s) }
+}
+
+// Track a native menu at the actual Blood control rectangle. AppKit handles
+// keyboard navigation, dismissal, focus and screen edges. No global input tap.
+priv fn profile_menu(mut s: State, model: u8, r: ui.Rect) needs { System, Session, std.sys.Fs } {
+    let pool = System.pool()
+    defer System.drain(pool)
+    let .Some(win) = System.key_window(System.shared(System.nsapp())) else { return }
+    let content = System.content(win)
+    let menu = System.create(System.menu_class())
+    defer System.release(menu)
+    let events = System.array(System.array_class())
+    build_profile_menu(s, model, menu, events)
+    let y = (r.y + r.h + 4.0).to_f64()
+    let at = MenuPoint { x: r.x.to_f64(), y: if System.flipped(content) { y } else { System.bounds(content).h - y } }
+    if !System.popup(menu, .None, at, content) || System.count(events) == 0 { return }
+    profile_command(mut s, model, System.tag(System.at(events, 0)))
+}
+
+// The card can be for a different model than the last detail page. Scope
+// edits to it only for the chosen command, including any naming dialog.
+priv fn profile_command(mut s: State, model: u8, tag: i64) needs { System, Session, std.sys.Fs } {
+    let previous = s.model
+    s.model = model
+    defer { s.model = previous }
+    if tag >= 0 { select_profile(mut s, tag.to_u64()) }
+    else if tag == ADD_PROFILE { ask_profile_name(mut s, .New) }
+    else if tag == DUPLICATE_PROFILE { ask_profile_name(mut s, .Duplicate) }
+    else if tag == RENAME_PROFILE { ask_profile_name(mut s, .Rename) }
+    else if tag == DELETE_PROFILE { confirm_delete(mut s) }
+}

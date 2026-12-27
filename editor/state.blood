@@ -1,0 +1,363 @@
+namespace editor
+
+@derive(Copy, Eq)
+priv enum Page { Devices, Setup, Settings, Add, Guide }
+
+@derive(Copy, Eq)
+priv enum ShortcutAction { Enable, RequestAccess, Pause }
+
+@derive(Copy, Eq)
+priv enum Msg {
+    Devices
+    Configure { model: u8 }
+    Settings
+    Guide
+    Dismiss
+    OpenAccess
+    CopyAndOpenAccess
+    Shortcuts { action: ShortcutAction }
+    Pair
+    Bluetooth
+    Refresh
+    Layout { list: bool }
+    ToggleLogin
+    LoginSettings
+    Select { slot: u64 }
+    Profiles { model: u8 }
+    ReloadProfiles
+    Picker
+    ScrollTo { offset: f32 }
+    ScrollDrag { ev: ui.DragEvent }
+    Assign { action: u8 }
+    Single
+    Reset
+    Undo
+    Back
+    RevealMapper
+}
+
+@derive(Copy, Eq)
+priv struct Change {
+    action: ShortcutAction
+    started: u64
+    previous: mxmap.Report
+    written: i64
+}
+
+priv struct State {
+    app: str = ""
+    product: str = "MXBlood"
+    version: str = ""
+    directory: str = ""
+    queue: Vec<Msg> = []
+    title_inset: f32 = 0.0
+    page: Page = .Devices
+    previous: Page = .Devices
+    guide_from: Page = .Devices
+    onboarding: bool = false
+    modern_privacy: bool = true
+    pending: Option<Change> = .None
+    list: bool = false
+    model: u8 = 4
+    slot: u64 = 4
+    picker: bool = false
+    offset: f32 = 0.0
+    scroll_to: Option<f32> = .None
+    grab: f32 = 0.0
+    profiles: mxmap.Profiles = mxmap.Profiles {}
+    persisted: bool = false
+    library_unavailable: bool = false
+    undo: Option<mxmap.Profile> = .None
+    devices: Inventory = Inventory {}
+    active: bool = false
+    devices_token: i32 = -1
+    device_status: u64 = 0
+    report: mxmap.Report = .Unknown
+    error: str = ""
+    login: i64 = 0
+    art: [ui.ImageId; 6] = [ui.ImageId.none(); 6]
+}
+
+priv fn bits(s: State, model: u8) -> u64 {
+    if !s.active { return 0 }
+    mxmap.device_byte(s.device_status, model)
+}
+
+priv fn connected(s: State, model: u8) -> bool {
+    if s.active && (s.devices_token >= 0 || s.device_status != 0) { return bits(s, model) >= 128 }
+    let bit = mxmap.model_bit(model)
+    (s.devices.connected & bit) != 0
+}
+
+priv fn known(s: State, model: u8) -> bool {
+    let bit = mxmap.model_bit(model)
+    (s.devices.known & bit) != 0 || bits(s, model) >= 128
+}
+
+priv fn single(actions: [u8; 9]) -> bool {
+    for i in 5..9 { if actions[i] != actions[4] { return false } }
+    true
+}
+
+// A rejected retry can produce the same answer twice between UI polls.
+// Consult the write time only while waiting for a requested change.
+priv fn report_time(path: str) -> i64 needs { std.sys.Fs } {
+    let info = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return 0 }
+    info.modified.ns
+}
+
+// The helper can acquire the lock before it has checked access. A stale
+// denial or a brief lock alone is not a reply to the current request.
+priv fn finish_change(mut s: State, path: str, now: u64) needs { std.sys.Fs } {
+    let .Some(change) = s.pending else { return }
+    let completed = if change.action == .Pause { !s.active } else { shortcuts_enabled(s) }
+    let rejected = s.report == .Denied || mxmap.failed(s.report)
+    if change.action != .Pause && rejected && (s.report != change.previous || report_time(path) != change.written) {
+        if change.action == .Enable && change.previous == .Denied && s.report == .Denied {
+            s.error = "Access is still blocked. If MXBlood Shortcuts is on, remove only its entry and add it again."
+        }
+    } else if !completed {
+        if now - change.started < 4_000_000_000 { return }
+        s.error = "Couldn’t update your shortcuts. Try again."
+    }
+    s.pending = .None
+}
+
+// Keep the scan useful when shortcuts are paused. Only clear a previously
+// reported mouse on disconnect, never on a failed or pending handshake.
+priv fn track_devices(mut s: State, status: u64) {
+    if s.active {
+        for model in mxmap.MODELS {
+            let bit = mxmap.model_bit(model)
+            if mxmap.device_byte(status, model) >= 128 {
+                s.devices.known |= bit
+                s.devices.connected |= bit
+            } else if mxmap.device_byte(s.device_status, model) >= 128 {
+                s.devices.connected ^= s.devices.connected & bit
+            }
+        }
+    }
+    s.device_status = if s.active { status } else { 0 }
+}
+
+priv fn change_note(change: Change) -> str {
+    if change.action == .Pause { "Pausing shortcuts…" } else { "Enabling shortcuts…" }
+}
+
+priv fn read_session(mut s: State) needs { std.sys.Fs, Session, System } {
+    let pool = System.pool()
+    defer System.drain(pool)
+    let path = "${s.directory}/session"
+    s.active = is_running(path)
+    s.report = mxmap.read_report(path)
+    finish_change(mut s, path, std.perf.now_ns())
+    let status = if s.active { read_state(s.devices_token) } else { 0 }
+    track_devices(mut s, status)
+    if s.page == .Settings || s.page == .Guide { s.login = System.status(login_item()) }
+}
+
+priv fn go(mut s: State, page: Page) {
+    s.page = page
+    s.picker = false
+}
+
+// Existing users can go straight to Devices. A deliberately paused session
+// should never be interpreted as a request to run initial setup again.
+priv fn needs_guide(s: State, dismissed: bool) -> bool {
+    !dismissed && !s.active && (s.report == .Unknown || s.report == .Denied)
+}
+
+priv fn show_guide(mut s: State) needs { System } {
+    if s.page != .Guide { s.guide_from = s.page }
+    go(mut s, .Guide)
+    let pool = System.pool()
+    defer System.drain(pool)
+    s.login = System.status(login_item())
+}
+
+priv fn leave_guide(mut s: State) needs { std.sys.Fs } {
+    if s.onboarding {
+        std.sys.write_text("${s.directory}/welcome", "done") catch {
+            std.sys.IoError { .. } => s.error = "Couldn’t save your setup preference."
+        }
+        s.onboarding = false
+    }
+    go(mut s, s.guide_from)
+}
+
+priv fn change_shortcuts(mut s: State, action: ShortcutAction) needs { Session, std.sys.Process, std.sys.Fs } {
+    if s.pending.is_some() || s.active != (action == .Pause) { return }
+    let written = if s.active { 0 } else { report_time("${s.directory}/session") }
+    if s.active {
+        if Session.notify(c"local.mxmap.stop") != 0 {
+            s.error = "Couldn’t pause your shortcuts. Try again."
+            return
+        }
+    } else if !launch_mapper(helper_path(s), action == .RequestAccess) {
+        s.error = "Couldn’t enable your shortcuts. Try opening ${s.product} again."
+        return
+    }
+    s.pending = .Some(Change { action, started: std.perf.now_ns(), previous: s.report, written })
+}
+
+priv fn assignment_change(actions: [u8; 9], slot: u64, value: u8) -> [u8; 9] {
+    let next = actions
+    if slot >= 9 || value > 16 { return next }
+    if slot == 4 && single(actions) {
+        for i in 4..9 { next[i] = value }
+    } else { next[slot] = value }
+    next
+}
+
+priv fn update(mut s: State, move msg: Msg, anchor: Option<ui.Rect> = .None) needs { System, Session, std.sys.Fs, std.sys.Process } {
+    s.error = ""
+    match move msg {
+        .Devices => go(mut s, .Devices)
+        .ReloadProfiles => {
+            if s.library_unavailable { read_library(mut s) }
+        }
+        .Configure(model) => {
+            if mxmap.model_index(model).is_none() { return }
+            if s.library_unavailable {
+                read_library(mut s)
+                if s.library_unavailable { return }
+            }
+            if model != s.model { s.undo = .None }
+            s.model = model
+            s.slot = 4
+            go(mut s, .Setup)
+        }
+        .Settings => {
+            if s.page == .Guide { leave_guide(mut s) }
+            if s.page != .Settings { s.previous = s.page }
+            go(mut s, .Settings)
+            let pool = System.pool()
+            s.login = System.status(login_item())
+            System.drain(pool)
+        }
+        .Guide => show_guide(mut s)
+        .Dismiss => {}
+        .CopyAndOpenAccess => {
+            let pool = System.pool()
+            defer System.drain(pool)
+            if !copy_helper_path(s, System.clipboard(System.pasteboard_class())) {
+                s.error = "Couldn’t copy the helper path. Use Show in Finder to locate it."
+            } else if !open_access_settings() {
+                s.error = "Path copied. Open Privacy & Security in System Settings."
+            }
+        }
+        .OpenAccess => {
+            if !open_access_settings() { s.error = "Open Privacy & Security in System Settings." }
+        }
+        .Shortcuts(action) => change_shortcuts(mut s, action)
+        .Pair => go(mut s, .Add)
+        .Bluetooth => {
+            if run_tool(["/usr/bin/open", "x-apple.systempreferences:com.apple.BluetoothSettings"]).is_none() {
+                s.error = "Couldn’t open Bluetooth settings"
+            }
+        }
+        .Refresh => {
+            if scan() is .Some(found) {
+                s.devices = found
+                if s.page == .Add { go(mut s, .Devices) }
+            } else { s.error = "Couldn’t refresh Bluetooth devices. Try again." }
+            read_session(mut s)
+        }
+        .Layout(list) => {
+            s.list = list
+            std.sys.write_text("${s.directory}/view", if list { "list" } else { "grid" }) catch {
+                std.sys.IoError { .. } => s.error = "Couldn’t save the layout"
+            }
+        }
+        .LoginSettings => System.open_login_settings(System.service())
+        .ToggleLogin => {
+            let pool = System.pool()
+            defer System.drain(pool)
+            let enable = s.login != 1
+            s.login = set_login(enable)
+            if s.login == 2 { System.open_login_settings(System.service()) }
+            else if enable != (s.login == 1) { s.error = "Couldn’t update login items" }
+        }
+        .Select(slot) => {
+            if slot > 9 { return }
+            s.slot = slot
+            s.picker = false
+        }
+        .Profiles(model) => {
+            let .Some(r) = anchor else { return }
+            if s.page == .Devices {
+                if !known(s, model) { return }
+            } else if s.page != .Setup || s.model != model { return }
+            if !s.library_unavailable { profile_menu(mut s, model, r) }
+        }
+        .Picker => { if s.slot < 9 { s.picker = !s.picker } }
+        .ScrollTo(offset) => s.scroll_to = .Some(offset)
+        .ScrollDrag(ev) => {
+            let scale = (ev.rect.h - 8.0) / action_list_height()
+            let y = ev.y - ev.rect.y - 4.0
+            if ev.kind == .Start {
+                let within = y - s.offset * scale
+                let size = ev.rect.h * scale
+                s.grab = if within >= 0.0 && within <= size { within } else { size * 0.5 }
+            }
+            if ev.kind != .Cancel && scale > 0.0 { s.scroll_to = .Some((y - s.grab) / scale) }
+        }
+        .Assign(action) => {
+            let next = current(s)
+            next.actions = assignment_change(next.actions, s.slot, action)
+            apply(mut s, next)
+            s.picker = false
+        }
+        .Single => {
+            let next = current(s)
+            if single(next.actions) {
+                for i in 5..9 { next.actions[i] = next.gestures[i] }
+                // A changed click can coincide with all four saved directions.
+                if single(next.actions) {
+                    let standard = mxmap.defaults()
+                    for i in 5..9 { next.actions[i] = standard[i] }
+                }
+            } else {
+                next.gestures = next.actions
+                for i in 5..9 { next.actions[i] = next.actions[4] }
+            }
+            apply(mut s, next)
+            s.slot = 4
+            s.picker = false
+        }
+        .Reset => {
+            let next = current(s)
+            next.actions = mxmap.defaults()
+            next.gestures = mxmap.defaults()
+            apply(mut s, next)
+            s.picker = false
+        }
+        .Undo => {
+            if s.undo is .Some(value) {
+                apply(mut s, value)
+                if current(s) == value { s.undo = .None }
+            }
+            s.picker = false
+        }
+        .Back => {
+            if s.picker { s.picker = false }
+            else if s.page == .Guide { leave_guide(mut s) }
+            else if s.page == .Settings {
+                let previous = s.previous
+                go(mut s, previous)
+            } else { go(mut s, .Devices) }
+        }
+        .RevealMapper => {
+            if run_tool(["/usr/bin/open", "-R", helper_path(s)]).is_none() {
+                s.error = "Couldn’t show the shortcut helper in Finder."
+            }
+        }
+    }
+}
+
+test "a single gesture follows reassignment without changing side buttons" {
+    let old: [u8; 9] = [1, 2, 0, 0, 3, 3, 3, 3, 3]
+    assert assignment_change(old, 4, 8) == [1, 2, 0, 0, 8, 8, 8, 8, 8]
+    assert assignment_change(old, 9, 8) == old
+    assert assignment_change(mxmap.defaults(), 4, 8) == [1, 2, 0, 0, 8, 3, 4, 5, 6]
+}

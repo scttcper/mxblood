@@ -1,0 +1,355 @@
+namespace editor
+
+@repr(transparent) @derive(Copy)
+priv struct Object { priv raw: u64 }
+
+@repr(C) @derive(Copy)
+priv struct WindowSize { w: f64, h: f64 }
+
+@repr(C) @derive(Copy)
+priv struct WindowRect { x: f64, y: f64, w: f64, h: f64 }
+
+@repr(C) @derive(Copy)
+priv struct MenuPoint { x: f64, y: f64 }
+
+@repr(C) @derive(Copy)
+priv struct OSVersion { major: i64, minor: i64, patch: i64 }
+
+priv extern service System {
+    @objc_class("NSProcessInfo") fn process_info_class() -> Object
+    @objc("processInfo") fn process_info(cls: Object) -> Object
+    @objc("isOperatingSystemAtLeastVersion:") fn at_least(info: Object, move version: OSVersion) -> bool
+    @objc_class("NSPasteboard") fn pasteboard_class() -> Object
+    @objc("generalPasteboard") fn clipboard(cls: Object) -> Object
+    @objc("clearContents") fn clear_contents(board: Object) -> i64
+    @objc("setString:forType:") fn put_string(board: Object, value: Object, kind: Object) -> bool
+    @objc_class("NSApplication") fn nsapp() -> Object
+    @objc("sharedApplication") fn shared(cls: Object) -> Object
+    @objc("mainMenu") fn menu_bar(app: Object) -> Object
+    @objc("itemAtIndex:") fn item(menu: Object, index: i64) -> Object
+    @objc("submenu") fn submenu(item: Object) -> Object
+    @objc_class("NSMenu") fn menu_class() -> Object
+    @objc("new") fn create(cls: Object) -> Object
+    @objc("release") fn release(obj: Object)
+    @objc("keyWindow") fn key_window(app: Object) -> Option<Object>
+    @objc("contentView") fn content(window: Object) -> Object
+    @objc_class("NSColor") fn color_class() -> Object
+    @objc("colorWithSRGBRed:green:blue:alpha:") fn srgb(cls: Object, r: f64, g: f64, b: f64, a: f64) -> Object
+    @objc("CGColor") fn cg_color(color: Object) -> Object
+    @objc("setBackgroundColor:") fn set_background(target: Object, color: Object)
+    @objc("backgroundColor") fn background(target: Object) -> Option<Object>
+    @objc("subviews") fn subviews(view: Object) -> Object
+    @objc("layer") fn layer(view: Object) -> Option<Object>
+    @objc("isOpaque") fn opaque(layer: Object) -> bool
+    @objc("isFlipped") fn flipped(view: Object) -> bool
+    @objc("bounds") fn bounds(view: Object) -> WindowRect
+    @objc("popUpMenuPositioningItem:atLocation:inView:") fn popup(menu: Object, selected: Option<Object>, move at: MenuPoint, view: Object) -> bool
+    @objc("setState:") fn check(item: Object, state: i64)
+    @objc("setSubtitle:") fn subtitle(item: Object, label: Object)
+    @objc("numberOfItems") fn item_count(menu: Object) -> i64
+    @objc_class("NSAlert") fn alert_class() -> Object
+    @objc("setMessageText:") fn message(alert: Object, label: Object)
+    @objc("setInformativeText:") fn inform(alert: Object, label: Object)
+    @objc("addButtonWithTitle:") fn button(alert: Object, title: Object) -> Object
+    @objc("setHasDestructiveAction:") fn destructive(button: Object, value: bool)
+    @objc("setAccessoryView:") fn accessory(alert: Object, field: Object)
+    @objc("window") fn window(alert: Object) -> Object
+    @objc("setInitialFirstResponder:") fn focus(window: Object, field: Object)
+    @objc("runModal") fn modal(alert: Object) -> i64
+    @objc_class("NSTextField") fn text_field_class() -> Object
+    @objc("textFieldWithString:") fn text_field(cls: Object, text: Object) -> Object
+    @objc("setFrameSize:") fn field_size(field: Object, move size: WindowSize)
+    @objc("setPlaceholderString:") fn placeholder(field: Object, text: Object)
+    @objc("stringValue") fn string_value(field: Object) -> Object
+    @objc_class("NSMenuItem") fn menu_item_class() -> Object
+    @objc("separatorItem") fn separator(cls: Object) -> Object
+    @objc("insertItem:atIndex:") fn insert(menu: Object, item: Object, index: i64)
+    @objc("insertItemWithTitle:action:keyEquivalent:atIndex:") fn command(menu: Object, title: Object, action: Object, key: Object, index: i64) -> Object
+    @objc("setTarget:") fn set_target(item: Object, target: Object)
+    @objc("setTag:") fn set_tag(item: Object, tag: i64)
+    @objc("tag") fn tag(item: Object) -> i64
+    @objc_class("NSMutableArray") fn array_class() -> Object
+    @objc("array") fn array(cls: Object) -> Object
+    @objc("removeAllObjects") fn clear(array: Object)
+    fn selector(name: std.ffi.CStr) -> Object = "sel_registerName"
+    @objc("windows") fn windows(app: Object) -> Object
+    @objc("count") fn count(array: Object) -> u64
+    @objc("objectAtIndex:") fn at(array: Object, i: u64) -> Object
+    @objc("title") fn title(window: Object) -> Object
+    @objc("styleMask") fn mask(window: Object) -> u64
+    @objc("setStyleMask:") fn set_mask(window: Object, mask: u64)
+    @objc("setTitleVisibility:") fn title_visibility(window: Object, style: i64)
+    @objc("setTitlebarAppearsTransparent:") fn transparent(window: Object, transparent: bool)
+    @objc("setContentSize:") fn set_size(window: Object, move size: WindowSize)
+
+    fn pool() -> Object = "objc_autoreleasePoolPush"
+    fn drain(p: Object) = "objc_autoreleasePoolPop"
+    @objc_class("NSString") fn nsstring() -> Object
+    @objc("stringWithUTF8String:") fn text(cls: Object, name: std.ffi.CStr) -> Object
+    @objc("UTF8String") fn utf8(obj: Object) -> std.ffi.CStr
+    @objc_class("NSBundle") fn nsbundle() -> Object
+    @objc("mainBundle") fn bundle(cls: Object) -> Object
+    @objc("bundlePath") fn path(bundle: Object) -> Object
+    @objc("objectForInfoDictionaryKey:") fn field(bundle: Object, key: Object) -> Option<Object>
+
+    @objc_class("SMAppService") fn service() -> Object
+    @objc("loginItemServiceWithIdentifier:") fn login_item(cls: Object, identifier: Object) -> Object
+    @objc("status") fn status(item: Object) -> i64
+    @objc("registerAndReturnError:") fn register_login(item: Object, error: Option<std.ffi.MutPtr<Object>>) -> bool
+    @objc("unregisterAndReturnError:") fn unregister_login(item: Object, error: Option<std.ffi.MutPtr<Object>>) -> bool
+    @objc("openSystemSettingsLoginItems") fn open_login_settings(cls: Object)
+}
+
+// AppKit can expose the backing for a frame before Metal presents a larger
+// drawable. Match the scene without painting the transparent Metal surface.
+priv fn match_backdrop(win: Object) needs { System } {
+    let color = System.srgb(System.color_class(), BACKDROP[0].to_f64() / 255.0,
+        BACKDROP[1].to_f64() / 255.0, BACKDROP[2].to_f64() / 255.0, 1.0)
+    System.set_background(win, color)
+    let views = System.subviews(System.content(win))
+    for i in 0..System.count(views) {
+        let .Some(layer) = System.layer(System.at(views, i)) else { continue }
+        if System.opaque(layer) && System.background(layer).is_some() {
+            System.set_background(layer, System.cg_color(color))
+        }
+    }
+}
+
+// Blood’s default NSWindow draws the content under the traffic lights.
+// Put the native title bar outside the Metal view before showing the window.
+// AppKit then owns the drag area and the content size stays in logical points.
+priv fn native_titlebar(w: f32, h: f32, product: str) -> bool needs { System } {
+    let windows = System.windows(System.shared(System.nsapp()))
+    let full_content: u64 = 1 << 15
+    for i in 0..System.count(windows) {
+        let win = System.at(windows, i)
+        let mask = System.mask(win)
+        if (mask & 1) == 0 { continue }
+        let title = System.utf8(System.title(win)).to_str() ?? ""
+        if title != product { continue }
+        if (mask & full_content) != 0 { System.set_mask(win, mask ^ full_content) }
+        System.transparent(win, false)
+        System.title_visibility(win, 0)
+        match_backdrop(win)
+        System.set_size(win, WindowSize { w: w.to_f64(), h: h.to_f64() })
+        return (System.mask(win) & full_content) == 0
+    }
+    false
+}
+
+// Read localized names like Finder does. The bundle path and the signed
+// login item's identifier are intentionally independent of the display name.
+priv fn ns(value: str) -> Object needs { System } {
+    provide { std.mem.Arena } {
+        let cstr = std.ffi.CStr.from_str(value) ?? c""
+        System.text(System.nsstring(), cstr)
+    }
+}
+
+priv fn app_info(key: std.ffi.CStr, fallback: str) -> str needs { System } {
+    let .Some(value) = System.field(System.bundle(System.nsbundle()), System.text(System.nsstring(), key)) else {
+        return fallback.clone()
+    }
+    System.utf8(value).to_str() ?? fallback.clone()
+}
+
+priv fn bundle_path() -> str needs { System } {
+    System.utf8(System.path(System.bundle(System.nsbundle()))).to_str() ?? ""
+}
+
+// Only block disposable launch paths. A user may keep an installed
+// copy in a custom folder or on a different volume.
+priv fn temporary_copy(app: str, home: str) -> bool {
+    if app.contains("/AppTranslocation/") || (!home.is_empty() && app.starts_with("$home/Downloads/")) { return true }
+    let folder = std.path.parent(app) ?? ""
+    if folder == "/Volumes/MXBlood" { return true }
+    // Duplicate disk image mounts get a numeric suffix.
+    let suffix = std.text.strip_prefix(folder, "/Volumes/MXBlood ") ?? ""
+    (std.num.parse_u64(suffix) ?? 0) > 0
+}
+
+priv fn show_install_hint() needs { System, std.sys.Process } {
+    let _ = System.shared(System.nsapp())
+    let alert = System.create(System.alert_class())
+    defer System.release(alert)
+    System.message(alert, ns("Move MXBlood to Applications"))
+    System.inform(alert, ns("Drag MXBlood into Applications, then open it from there. Your shortcuts and login settings need a permanent copy of the app."))
+    let _ = System.button(alert, ns("Open Applications"))
+    let _ = System.button(alert, ns("Quit"))
+    if System.modal(alert) == 1000 { let _ = run_tool(["/usr/bin/open", "/Applications"]) }
+}
+
+test "install guidance precedes setup only for temporary copies" {
+    let home = "/Users/Test"
+    assert temporary_copy("/Volumes/MXBlood/MXBlood.app", home)
+    assert temporary_copy("/Volumes/MXBlood 1/MXBlood.app", home)
+    assert temporary_copy("/private/var/folders/a/AppTranslocation/id/d/MXBlood.app", home)
+    assert temporary_copy("/Users/Test/Downloads/MXBlood.app", home)
+    assert !temporary_copy("/Applications/MXBlood.app", home)
+    assert !temporary_copy("/Users/Test/Applications/MXBlood.app", home)
+    assert !temporary_copy("/Volumes/External/Applications/MXBlood.app", home)
+    assert !temporary_copy("/Volumes/MXBlood Backup/MXBlood.app", home)
+    assert !temporary_copy("/Volumes/MXBlood 1/Applications/MXBlood.app", home)
+}
+
+priv fn login_item() -> Object needs { System } {
+    let id = System.text(System.nsstring(), c"local.mxblood.shortcuts")
+    System.login_item(System.service(), id)
+}
+
+priv fn set_login(enabled: bool) -> i64 needs { System } {
+    let item = login_item()
+    let before = System.status(item)
+    if enabled && (before == 0 || before == 3) { let _ = System.register_login(item, .None) }
+    if !enabled && (before == 1 || before == 2) { let _ = System.unregister_login(item, .None) }
+    System.status(item)
+}
+
+priv extern service Session {
+    fn file(path: std.ffi.CStr, mode: std.ffi.CStr) -> Option<Object> = "fopen"
+    fn fd(file: Object) -> i32 = "fileno"
+    fn close_file(file: Object) -> i32 = "fclose"
+    fn lock(fd: i32, op: i32) -> i32 = "flock"
+    fn token(name: std.ffi.CStr, @ptr mut value: [i32]) -> u32 = "notify_register_check"
+    fn value(token: i32, @ptr mut value: [u64]) -> u32 = "notify_get_state"
+    fn cancel(token: i32) -> u32 = "notify_cancel"
+    fn notify(name: std.ffi.CStr) -> u32 = "notify_post"
+}
+
+priv fn is_running(path: str) -> bool needs { Session } {
+    provide { std.mem.Arena } {
+        let file = std.ffi.CStr.from_str(path) ?? c""
+        let .Some(f) = Session.file(file, c"r") else { return false }
+        defer { let _ = Session.close_file(f) }
+        Session.lock(Session.fd(f), 5) != 0
+    }
+}
+
+priv fn observe(name: std.ffi.CStr) -> i32 needs { Session } {
+    let token: [i32; 1] = [-1]
+    if Session.token(name, mut token) == 0 { token[0] } else { -1 }
+}
+
+priv fn read_state(token: i32) -> u64 needs { Session } {
+    let data: [u64; 1] = [0]
+    if token >= 0 && Session.value(token, mut data) == 0 { data[0] } else { 0 }
+}
+
+priv fn run_tool(move args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let command = std.sys.argv_command(args)
+    command.stdout = .Capture
+    command.timeout_ns = 5_000_000_000
+    let response = std.sys.Process.run(command) catch {
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } => return .None
+    }
+    .Some(move response.stdout)
+}
+
+priv const HELPER: str = "MXBlood Shortcuts.app"
+
+priv fn helper_path(s: State) -> str {
+    "${s.app}/Contents/Library/LoginItems/$HELPER"
+}
+
+// The file picker takes an absolute path as plain text, including spaces.
+// Resolve it from the running bundle so a moved app still points to its helper.
+priv fn copy_helper_path(s: State, board: Object) -> bool needs { System, std.sys.Fs } {
+    let path = helper_path(s)
+    if !s.app.starts_with("/") || !(std.sys.Fs.exists(path) ?? false) { return false }
+    let value = ns(path)
+    let kind = ns("public.utf8-plain-text")
+    let _ = System.clear_contents(board)
+    System.put_string(board, value, kind)
+}
+
+priv fn launch_mapper(path: str, request: bool) -> bool needs { std.sys.Process } {
+    if request { return run_tool(["/usr/bin/open", "-gj", path.clone(), "--args", "--request-access"]).is_some() }
+    run_tool(["/usr/bin/open", "-gj", path.clone()]).is_some()
+}
+
+priv fn modern_privacy() -> bool needs { System } {
+    let info = System.process_info(System.process_info_class())
+    System.at_least(info, OSVersion { major: 27, minor: 0, patch: 0 })
+}
+
+// Apple retained this anchor when it split Accessibility into two panes.
+// Opening the page does not request access or grant any permission.
+priv fn open_access_settings() -> bool needs { std.sys.Process } {
+    let privacy = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
+    if run_tool(["/usr/bin/open", "$privacy?Privacy_Accessibility"]).is_some() { return true }
+    run_tool(["/usr/bin/open", privacy]).is_some()
+}
+
+// Only extract the model and connection status. Names, addresses and unrelated
+// Bluetooth devices never leave this function or get written to disk.
+@derive(Copy, Eq)
+priv struct Inventory {
+    known: u8 = 0
+    connected: u8 = 0
+}
+
+// system_profiler uses four hexadecimal digits, including leading zeros.
+priv fn bluetooth_id(text: str) -> i32 {
+    if text.len() != 6 || !(text.starts_with("0x") || text.starts_with("0X")) { return 0 }
+    let result: i32 = 0
+    for i in 2..6 {
+        let .Some(digit) = std.enc.hex_nibble(text.byte(i)) else { return 0 }
+        result = result * 16 + digit.to_i32()
+    }
+    result
+}
+
+priv fn inventory_model(title: str, pid: str, vendor: str) -> u8 {
+    if !vendor.is_empty() && bluetooth_id(vendor) != mxmap.LOGITECH { return 0 }
+    if !pid.is_empty() { return mxmap.model_for_pid(bluetooth_id(pid)) }
+    // macOS often omits both IDs for paired mice that are offline.
+    for model in mxmap.MODELS {
+        let name = mxmap.name(model)
+        if title == name || title.starts_with("$name ") { return model }
+    }
+    0
+}
+
+test "Bluetooth identifiers take precedence over display names" {
+    assert inventory_model("Renamed", "0xb034", "0x046D") == 4
+    assert inventory_model("Renamed", "0xB043", "") == 4
+    assert inventory_model("MX Master 3S", "0xB023", "0x046d") == 3
+    assert inventory_model("MX Master 3S", "0xFFFF", "") == 0
+    assert inventory_model("MX Master 3S", "0xB034", "0x1234") == 0
+    assert inventory_model("MX Master 3S", "0xB03G", "") == 0
+    assert inventory_model("MX Master 3S Mac", "", "") == 4
+    assert inventory_model("MX Master 3Something", "", "") == 0
+}
+
+priv fn inventory(json: str) -> Inventory fails { std.json.Bad } {
+    let root = std.json.Cursor.new(json).field("SPBluetoothDataType")?.index(0)?
+    let result = Inventory {}
+    for group in ["device_connected", "device_not_connected"] {
+        if root.get_field(group)? is .Some(array) {
+            let items = array
+            loop {
+                let .Some(element) = items.next_elem()? else { break }
+                let item = element
+                let .Some(field) = item.next_field()? else { continue }
+                let name = std.text.from_utf8_slice(field.key_raw) ?? ""
+                let pid = field.value.str_or("device_productID", "")?
+                let vendor = field.value.str_or("device_vendorID", "")?
+                let bit = mxmap.model_bit(inventory_model(name, pid, vendor))
+                result.known |= bit
+                if group == "device_connected" { result.connected |= bit }
+            }
+        }
+    }
+    result
+}
+
+priv fn scan() -> Option<Inventory> needs { std.sys.Process } {
+    let .Some(raw) = run_tool(["/usr/sbin/system_profiler", "SPBluetoothDataType", "-json"]) else { return .None }
+    let found = inventory(raw) catch { std.json.Bad { .. } => return .None }
+    .Some(found)
+}
+
+test "Bluetooth inventory handles missing product IDs and ignores unrelated devices" {
+    let raw = r#"{"SPBluetoothDataType":[{"device_connected":[{"MX Master 3S M":{"device_productID":"0xB034"}},{"Headphones":{}}],"device_not_connected":[{"MX Master 3 Mac":{}}]}]}"#
+    assert (inventory(raw) ?? Inventory {}) == Inventory { known: 3, connected: 2 }
+}

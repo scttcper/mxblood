@@ -1,0 +1,243 @@
+namespace editor
+
+priv fn direction_icon(slot: u64) -> str {
+    match slot {
+        5 => "arrow.up"
+        6 => "arrow.down"
+        7 => "arrow.left"
+        8 => "arrow.right"
+        _ => "circle.circle"
+    }
+}
+
+priv fn direction_name(slot: u64) -> str {
+    if slot == 4 { "Click" } else { mxmap.control_name(slot) }
+}
+
+priv fn row_skin(mut v: ui.View<Msg>, selected: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        radius: 7.0
+        bg: if selected { .Some(highlight()) } else { .None }
+        hover_bg: .Some(if selected { highlight() } else { backdrop() })
+        pressed_bg: .Some(highlight())
+    })
+}
+
+priv fn direction(s: State, mut v: ui.View<Msg>, slot: u64, height: f32) {
+    let selected = s.slot == slot
+    v.row_ix(slot, ui.Box { h: fixed(height), align: .Center, gap: 9.0, pad: ui.Insets.xy(9.0, 0.0), style: row_skin(mut v, selected) }) { mut v =>
+        symbol(mut v, "direction", direction_icon(slot), 16.0, ink())
+        v.col("action", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+            text(mut v, "label", direction_name(slot), 15.0, ui.FACE_MEDIUM, ink())
+            text(mut v, "action", assigned(s, slot), 13.0, ui.FACE_REGULAR, muted())
+        }
+        v.space()
+        if selected { symbol(mut v, "selected", "checkmark", 13.0, blue()) }
+    }
+    v.on_click(.Select(slot))
+    v.describe(selection(selected), "${direction_name(slot)}, ${assigned(s, slot)}")
+}
+
+// Name the gesture being edited, so the field does not repeat the selected row.
+priv fn action_title(s: State) -> str {
+    if target(s.slot) != 4 || single(actions(s)) { return "Action" }
+    match s.slot {
+        5 => "When you move up"
+        6 => "When you move down"
+        7 => "When you move left"
+        8 => "When you move right"
+        _ => "When you click"
+    }
+}
+
+priv fn current_action(s: State, mut v: ui.View<Msg>) {
+    v.col("action", ui.Box {
+        h: fixed(70.0), justify: .Center, pad: ui.Insets.xy(13.0, 0.0), gap: 6.0, style: label_skin(mut v, false)
+    }) { mut v =>
+        text(mut v, "title", action_title(s), 12.5, ui.FACE_MEDIUM, muted())
+        v.row("value", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            symbol(mut v, "symbol", action_icon(s.slot, actions(s)[s.slot]), 15.0, muted())
+            text(mut v, "binding", assigned(s, s.slot), 15.0, ui.FACE_MEDIUM, ink())
+            v.space()
+            symbol(mut v, "chevron", "chevron.up.chevron.down", 11.0, muted())
+        }
+    }
+    v.on_click(.Picker)
+    v.describe(0, "${action_title(s)}, ${assigned(s, s.slot)}. Choose an action")
+}
+
+priv fn option_button(mut v: ui.View<Msg>, key: str, title: str, msg: Msg) {
+    let style = v.style(ui.Style {
+        bg: .Some(backdrop()), hover_bg: .Some(ui.Color.srgb(236, 237, 240, 1.0)), pressed_bg: .Some(line())
+        radius: 7.0, border: .Some(ui.Color.srgb(229, 230, 233, 1.0)), border_w: 1.0
+    })
+    v.row(key, ui.Box { h: fixed(33.0), align: .Center, justify: .Center, style }) { mut v =>
+        text(mut v, "label", title, 14.0, ui.FACE_MEDIUM, ink())
+    }
+    v.on_click(msg)
+}
+
+priv fn key_hint(action: u8) -> str {
+    match action {
+        1 => "⌘["
+        2 => "⌘]"
+        3 => "⌃↑"
+        4 => "⌃↓"
+        5 => "⌃←"
+        6 => "⌃→"
+        7 => "⌘C"
+        8 => "⌘V"
+        9 => "⌘W"
+        10 => "⌘T"
+        11 => "⌘⇥"
+        12 => "⌘Z"
+        13 => "⌘Space"
+        14 => "⇧⌘["
+        15 => "⇧⌘]"
+        _ => ""
+    }
+}
+
+priv fn action_order() -> [u8; 17] {
+    [0, 16, 1, 2, 14, 15, 10, 3, 4, 5, 6, 11, 13, 9, 7, 8, 12]
+}
+
+priv fn action_group(id: u8) -> str {
+    match id {
+        1 => "Navigation"
+        3 => "Windows & desktops"
+        7 => "Editing"
+        _ => ""
+    }
+}
+
+// One point between rows. The section headings occupy a row of their own.
+priv fn action_list_height() -> f32 {
+    let h: f32 = 2.0 * 12.0 - 1.0
+    for id in action_order() {
+        if !action_group(id).is_empty() { h += 34.0 }
+        h += 35.0
+    }
+    h
+}
+
+priv fn action_area() -> ui.Id {
+    ui.key("root").child("workspace").child("inspector").child("scroller").child("actions")
+}
+
+priv fn choice_label(slot: u64, id: u8) -> str {
+    // Wheel click also offers an explicit Middle click, so keep the two distinct.
+    if slot == 2 && id == 0 { "Mouse default" } else { mxmap.assignment(slot, id) }
+}
+
+priv fn choice(s: State, mut v: ui.View<Msg>, id: u8) {
+    let selected = actions(s)[s.slot] == id
+    let label = choice_label(s.slot, id)
+    v.row_ix(id.to_u64(), ui.Box {
+        h: fixed(34.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: row_skin(mut v, selected)
+    }) { mut v =>
+        symbol(mut v, "symbol", action_icon(s.slot, id), 14.0, if selected { blue() } else { muted() })
+        text(mut v, "title", label, 14.0, ui.FACE_MEDIUM, if selected { blue() } else { ink() })
+        v.space()
+        let hint = key_hint(id)
+        if !hint.is_empty() { text(mut v, "shortcut", hint, 12.5, ui.FACE_MEDIUM, muted()) }
+        if selected { symbol(mut v, "check", "checkmark", 13.0, blue()) }
+    }
+    v.on_click(.Assign(id))
+    v.describe(selection(selected), label)
+}
+
+priv fn choices(s: State, mut v: ui.View<Msg>, h: f32) {
+    let control = mxmap.control_name(target(s.slot))
+    let title = if s.slot < 4 || single(actions(s)) { control } else { "$control · ${direction_name(s.slot)}" }
+    v.row("back", ui.Box { h: fixed(68.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0), gap: 8.0, style: row_skin(mut v, false) }) { mut v =>
+        symbol(mut v, "icon", "chevron.left", 14.0, blue())
+        v.col("title", ui.Box { gap: 3.0 }) { mut v =>
+            text(mut v, "control", title, 13.0, ui.FACE_MEDIUM, muted())
+            text(mut v, "title", "Choose an action", 18.0, ui.FACE_SEMIBOLD, ink())
+        }
+    }
+    v.on_click(.Picker)
+    v.describe(0, "Back to $title")
+    rule(mut v, "actions-line")
+    let viewport = h - 69.0
+    let content = action_list_height()
+    if viewport < content {
+        v.key(.Home, ui.Mods {}, .ScrollTo(0.0))
+        v.key(.End, ui.Mods {}, .ScrollTo(content))
+        v.key(.PageUp, ui.Mods {}, .ScrollTo(s.offset - viewport))
+        v.key(.PageDown, ui.Mods {}, .ScrollTo(s.offset + viewport))
+    }
+    v.row("scroller", ui.Box { h: .Fill }) { mut v =>
+        let right: f32 = if viewport < content { 4.0 } else { 12.0 }
+        v.scroll("actions", ui.Box { h: .Fill, pad: ui.Insets { top: 12.0, bottom: 12.0, left: 12.0, right }, gap: 1.0 }) { mut v =>
+            for i in action_order() {
+                let group = action_group(i)
+                if !group.is_empty() {
+                    v.row(group, ui.Box { h: fixed(33.0), align: .Center, pad: ui.Insets { left: 9.0, top: 6.0 } }) { mut v =>
+                        text(mut v, "group", group, 12.0, ui.FACE_SEMIBOLD, muted())
+                    }
+                }
+                choice(s, mut v, i)
+            }
+        }
+        if viewport < content {
+            let ratio = (viewport - 8.0) / content
+            let top = 4.0 + std.num.min<f32>(s.offset, content - viewport) * ratio
+            v.col("rail", ui.Box { w: fixed(8.0), h: .Fill, align: .Center, pad: ui.Insets { top } }) { mut v =>
+                v.rect("thumb", ui.Box {
+                    w: fixed(4.0), h: fixed(viewport * ratio)
+                    style: v.style(ui.Style { bg: .Some(ui.Color.srgb(194, 196, 202, 1.0)), radius: 2.0 })
+                })
+            }
+            v.on_drag(|ev| .Some(.ScrollDrag(ev)))
+            v.describe(0, "Scroll the action list")
+        }
+    }
+}
+
+priv fn inspector(s: State, mut v: ui.View<Msg>, h: f32) {
+    let gesture = target(s.slot) == 4
+    let multi = gesture && !single(actions(s))
+    let wheel = s.slot == 9
+    let title = mxmap.control_name(target(s.slot))
+    let subtitle = if multi { "Click or hold and move the mouse." }
+        else if gesture { "Same action for click and gestures" }
+        else if wheel { "Built into your mouse" }
+        else { "Choose what this button does" }
+    v.col("details", ui.Box { h: .Fill, pad: ui.Insets.xy(16.0, 18.0), gap: 11.0 }) { mut v =>
+        v.col("title", ui.Box { h: fixed(53.0), gap: 5.0 }) { mut v =>
+            text(mut v, "title", title, 21.0, ui.FACE_BOLD, ink())
+            v.describe_heading()
+            text(mut v, "subtitle", subtitle, 13.0, ui.FACE_REGULAR, muted())
+        }
+        if wheel {
+            v.row("horizontal", ui.Box { gap: 8.0, h: fixed(50.0), align: .Center }) { mut v =>
+                symbol(mut v, "symbol", "arrow.left.and.right", 16.0, muted())
+                text(mut v, "label", assigned(s, 9), 15.0, ui.FACE_MEDIUM, ink())
+            }
+            text(mut v, "first", "Roll the thumb wheel to scroll sideways. This action can’t be changed.", 13.0, ui.FACE_REGULAR, muted())
+            return
+        }
+        if multi {
+            let height = std.num.min<f32>(59.0, (h - 271.0) / 5.0)
+            v.col("directions", ui.Box { gap: 2.0 }) { mut v =>
+                text(mut v, "section", "Gestures", 13.0, ui.FACE_MEDIUM, muted())
+                let order: [u64; 5] = [5, 6, 7, 8, 4]
+                for slot in order { direction(s, mut v, slot, height) }
+            }
+        }
+        current_action(s, mut v)
+        if gesture {
+            option_button(mut v, "mode", if multi { "Use one action for all gestures" } else { "Customize gestures" }, .Single)
+        }
+        if !multi {
+            v.spacer("gap", .Fill, fixed(5.0))
+            text(mut v, "section", "Quick choices", 13.0, ui.FACE_MEDIUM, muted())
+            v.col("quick", ui.Box { gap: 2.0 }) { mut v =>
+                let items: [u8; 6] = if gesture { [3, 4, 11, 13, 16, 0] } else { [1, 2, 3, 16, 11, 0] }
+                for id in items { choice(s, mut v, id) }
+            }
+        }
+    }
+}

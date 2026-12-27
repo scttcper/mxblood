@@ -1,0 +1,446 @@
+namespace editor
+
+test "migrating a shared legacy profile preserves directions and leaves both old files alone" {
+    provide { std.sys.MemFs, System, Session, std.sys.SystemProcess } {
+        std.sys.Fs.make_dir_all("prefs")?
+        std.sys.Fs.write("prefs/profile", [7, 2, 0, 0, 11, 11, 11, 11, 11])?
+        std.sys.Fs.write("prefs/gestures", [7, 2, 0, 0, 3, 3, 4, 14, 15])?
+        let s = State { directory: "prefs", page: .Setup }
+        read_library(mut s)
+        assert !s.persisted && !std.sys.Fs.exists("prefs/profiles")?
+        assert selected(s) == 0 && actions(s)[0] == 7
+        name_profile(mut s, "Travel", .Duplicate)
+        assert s.persisted && selected(s) == 3
+        assert single(actions(s)) && actions(s)[4] == 11
+        update(mut s, .Single)
+        assert actions(s) == [7, 2, 0, 0, 11, 3, 4, 14, 15]
+        assert mxmap.read_legacy("prefs/profile")? == [7, 2, 0, 0, 11, 11, 11, 11, 11]
+        assert mxmap.read_legacy("prefs/gestures")? == [7, 2, 0, 0, 3, 3, 4, 14, 15]
+        update(mut s, .Configure(3))
+        assert selected(s) == 0 && s.undo.is_none() && single(actions(s))
+        assert s.error.is_empty()
+    }
+}
+
+test "editing the offline model, switching and undo leave the other model alone after relaunch" {
+    provide { std.sys.MemFs, System, Session, std.sys.SystemProcess } {
+        std.sys.Fs.make_dir_all("prefs")?
+        let inv = Inventory { known: 3, connected: 2 }
+        // A previous version initialized separate copies for these models.
+        let legacy = mxmap.Profiles { private_used: 3 }
+        std.sys.Fs.write("prefs/profiles", mxmap.encode_profiles(legacy))?
+        let s = State { directory: "prefs", devices: inv }
+        read_library(mut s)
+        update(mut s, .Configure(3))
+        assert !connected(s, 3) && profile_shared(s, 0)
+        select_profile(mut s, 2)
+        assert selected(s) == 0
+        select_profile(mut s, 1)
+        update(mut s, .Select(0))
+        update(mut s, .Assign(8))
+        assert selected(s) == 1 && actions(s)[0] == 8 && !profile_shared(s, 1)
+        assert mxmap.resolved(s.profiles)[1] == mxmap.defaults()
+        update(mut s, .Configure(4))
+        assert selected(s) == 0 && actions(s) == mxmap.defaults() && s.undo.is_none()
+        select_profile(mut s, 2)
+        update(mut s, .Select(0))
+        update(mut s, .Assign(7))
+        select_profile(mut s, 0)
+        update(mut s, .Undo)
+        assert actions(s) == mxmap.defaults()
+        select_profile(mut s, 2)
+        assert actions(s)[0] == 7
+        let reopened = State { directory: "prefs", devices: inv }
+        read_library(mut reopened)
+        assert selected(reopened) == 2 && actions(reopened)[0] == 7
+        update(mut reopened, .Configure(3))
+        assert selected(reopened) == 1 && actions(reopened)[0] == 8
+        update(mut reopened, .Reset)
+        assert actions(reopened) == mxmap.defaults()
+        update(mut reopened, .Undo)
+        assert actions(reopened)[0] == 8 && mxmap.resolved(reopened.profiles)[1][0] == 7
+    }
+}
+
+test "named profiles copy a selection, share only when chosen and keep stable selections on deletion" {
+    provide { std.sys.MemFs, System, Session, std.sys.SystemProcess } {
+        std.sys.Fs.make_dir_all("prefs")?
+        let s = State { directory: "prefs", page: .Setup, slot: 0, devices: Inventory { known: 3 } }
+        update(mut s, .Assign(12))
+        name_profile(mut s, "  Design / ✨  ", .Duplicate)
+        assert selected(s) == 3 && actions(s)[0] == 12 && !profile_shared(s, 3) && s.undo.is_none()
+        assert profile_title(s.profiles, 3) == "Design / ✨"
+        update(mut s, .Assign(7))
+        update(mut s, .Configure(3))
+        assert actions(s)[0] == 12
+        select_profile(mut s, 3)
+        assert profile_shared(s, 3) && actions(s)[0] == 7
+        update(mut s, .Select(1))
+        update(mut s, .Assign(8))
+        assert mxmap.resolved(s.profiles)[1][1] == 8
+        name_profile(mut s, "Focus", .Rename)
+        assert profile_title(s.profiles, 3) == "Focus"
+        name_profile(mut s, "Travel", .Duplicate)
+        assert selected(s) == 4 && actions(s)[1] == 8
+        update(mut s, .Configure(4))
+        assert selected(s) == 3
+        delete_profile(mut s)
+        assert selected(s) == 0 && actions(s)[0] == 12 && actions(s)[1] == 2
+        update(mut s, .Configure(3))
+        assert selected(s) == 3 && profile_title(s.profiles, 3) == "Travel" && actions(s)[1] == 8
+        update(mut s, .Configure(4))
+        select_profile(mut s, 3)
+        delete_profile(mut s)
+        assert s.profiles.count == 3 && s.profiles.selected == [0, 0]
+        delete_profile(mut s)
+        assert s.profiles.count == 3 && s.error.is_empty()
+        assert !std.sys.Fs.exists("prefs/Design")?
+    }
+}
+
+test "the profile picker stays clickable and clear of saved status at minimum width" {
+    let s = State { page: .Setup, devices: Inventory { known: 3 }, active: true }
+    let control = profile_control(s, s.model)
+    assert routed(mut s, control) == .Some(.Profiles(s.model))
+    s.profiles.count = 4
+    s.profiles.selected = [3, 3]
+    s.profiles.entries[3].label = [87; 45]
+    s.profiles.entries[3].length = 45
+    s.undo = .Some(mxmap.Profile {})
+    let scene = ui.Scene.open<Msg>(256, 970.0, 620.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText { advance: 10.0 }, draw)
+    let row = ui.key("root").child("workspace").child("diagram").child("profile")
+    let .Some(saved) = scene.rect_of(row.child("saved")) else { assert false; return }
+    let .Some(scope) = scene.rect_of(row.child("shared")) else { assert false; return }
+    let .Some(picker) = scene.rect_of(control) else { assert false; return }
+    assert picker.x + picker.w < scope.x
+    assert scope.x + scope.w <= saved.x && saved.x + saved.w <= 679.0
+    assert routed(mut s, control) == .Some(.Profiles(s.model))
+    s.picker = true
+    assert routed(mut s, control) == .Some(.Profiles(s.model))
+    s.model = 3
+    assert routed(mut s, control) == .Some(.Profiles(s.model))
+    s.page = .Devices
+    assert routed(mut s, control).is_none()
+}
+
+test "invalid names, cancelled changes and a full menu keep the last saved profile" {
+    provide { std.sys.MemFs, Session } {
+        std.sys.Fs.make_dir_all("prefs")?
+        let s = State { directory: "prefs", page: .Setup }
+        s.profiles.private_used = 3
+        std.sys.Fs.write("prefs/profiles", mxmap.encode_profiles(s.profiles))?
+        read_library(mut s)
+        for name in [" ", "default", "device profile", "A\nB", "Name that is much too long to fit inside the profile"] {
+            name_profile(mut s, name, .Duplicate)
+            assert !s.error.is_empty() && selected(s) == 0 && s.profiles.count == 3
+        }
+        for i in mxmap.FIRST_NAMED..mxmap.PROFILE_LIMIT {
+            name_profile(mut s, "Mouse $i", .Duplicate)
+            assert selected(s) == i
+        }
+        let saved = std.sys.Fs.read("prefs/profiles")?
+        name_profile(mut s, "Beyond", .Duplicate)
+        assert !s.error.is_empty()
+        name_profile(mut s, "Mouse 3", .Rename)
+        assert !s.error.is_empty()
+        assert std.sys.Fs.read("prefs/profiles")? == saved
+        delete_profile(mut s)
+        name_profile(mut s, "New", .Duplicate)
+        assert profile_title(s.profiles, selected(s)) == "New"
+    }
+}
+
+test "a failed, corrupt or stale save preserves the previous profile and undo" {
+    provide { std.sys.MemFs, System, Session, std.sys.SystemProcess } {
+        std.sys.Fs.make_dir_all("prefs")?
+        let s = State { directory: "prefs", page: .Setup, slot: 0 }
+        let stale = State { directory: "prefs", page: .Setup }
+        update(mut s, .Assign(7))
+        name_profile(mut stale, "Travel", .Duplicate)
+        assert !stale.error.is_empty() && selected(stale) == 0 && !stale.persisted
+        read_library(mut stale)
+        assert actions(stale)[0] == 7
+        std.sys.Fs.write("prefs/profiles", [8, 7])?
+        name_profile(mut s, "Travel", .Duplicate)
+        assert !s.error.is_empty() && selected(s) == 0 && s.undo.is_some()
+        assert actions(s)[0] == 7
+        let bad = State { directory: "prefs", page: .Setup }
+        read_library(mut bad)
+        assert !bad.error.is_empty()
+        name_profile(mut bad, "Test", .Duplicate)
+        assert !bad.persisted && !bad.error.is_empty()
+        assert std.sys.Fs.read("prefs/profiles")? == [8, 7]
+    }
+}
+
+test "unreadable profiles cannot present defaults as saved edits and can recover in place" {
+    provide { std.sys.MemFs, System, Session, std.sys.SystemProcess } {
+        std.sys.Fs.make_dir_all("prefs")?
+        std.sys.Fs.write("prefs/profiles", [1, 2])?
+        let s = State { directory: "prefs", active: true }
+        read_library(mut s)
+        update(mut s, .Dismiss)
+        assert show_notice(s) && s.library_unavailable
+        let reload = ui.key("root").child("notice").child("reload")
+        assert routed(mut s, reload) == .Some(.ReloadProfiles)
+        update(mut s, .Configure(4))
+        assert s.page == .Devices && std.sys.Fs.read("prefs/profiles")? == [1, 2]
+        let p = mxmap.Profiles {}
+        p.entries[0].actions[0] = 10
+        std.sys.Fs.write("prefs/profiles", mxmap.encode_profiles(p))?
+        update(mut s, .ReloadProfiles)
+        assert !show_notice(s) && !s.library_unavailable
+        update(mut s, .Configure(4))
+        assert s.page == .Setup && actions(s)[0] == 10
+    }
+}
+
+test "an old live helper cannot silently ignore new profile changes" {
+    provide { std.sys.MemFs, Session } {
+        std.sys.Fs.make_dir_all("prefs")?
+        let s = State { directory: "prefs", active: true, devices_token: 9, device_status: 183 << 8 }
+        name_profile(mut s, "Travel", .Duplicate)
+        assert !s.persisted && selected(s) == 0 && !s.error.is_empty()
+        assert !std.sys.Fs.exists("prefs/profiles")?
+        s.device_status |= mxmap.PROFILE_SUPPORT
+        assert connected(s, 4) && !connected(s, 3) && (bits(s, 4) & 127) == 55
+        // The copy is identical, so no system notification is sent.
+        name_profile(mut s, "Travel", .Duplicate)
+        assert s.persisted && selected(s) == 3
+    }
+}
+
+test "damaged legacy data blocks migration until the old file is repaired" {
+    provide { std.sys.MemFs, Session } {
+        std.sys.Fs.make_dir_all("old")?
+        for name in ["profile", "gestures"] {
+            let s = State { directory: "old" }
+            std.sys.Fs.write("old/$name", [7, 2])?
+            read_library(mut s)
+            assert s.library_unavailable && !s.persisted
+            name_profile(mut s, "Travel", .Duplicate)
+            assert !std.sys.Fs.exists("old/profiles")?
+            std.sys.Fs.write("old/$name", [7, 2, 0, 0, 3, 3, 4, 5, 6])?
+            read_library(mut s)
+            assert !s.library_unavailable && actions(s)[0] == 7
+        }
+    }
+}
+
+test "the setup page can reload a legacy change instead of hiding it on first save" {
+    provide { std.sys.MemFs, Session, System, std.sys.SystemProcess } {
+        std.sys.Fs.make_dir_all("old")?
+        let s = State { directory: "old", page: .Setup }
+        read_library(mut s)
+        std.sys.Fs.write("old/profile", [8, 2, 0, 0, 3, 3, 4, 5, 6])?
+        name_profile(mut s, "Travel", .Duplicate)
+        assert !std.sys.Fs.exists("old/profiles")?
+        assert !s.error.is_empty() && !s.persisted
+        let reload = ui.key("root").child("notice").child("reload")
+        assert routed(mut s, reload) == .Some(.ReloadProfiles)
+        update(mut s, .ReloadProfiles)
+        assert !s.library_unavailable && s.error.is_empty()
+        assert s.page == .Setup && actions(s)[0] == 8
+    }
+}
+
+test "fresh and duplicate start independently even with edited Default and hidden gestures" {
+    provide { std.sys.MemFs, System, Session, std.sys.SystemProcess } {
+        std.sys.Fs.make_dir_all("prefs")?
+        let s = State { directory: "prefs", devices: Inventory { known: 3, connected: 2 }, page: .Setup, slot: 7 }
+        update(mut s, .Assign(14))
+        update(mut s, .Single)
+        update(mut s, .Assign(8))
+        let original = current(s)
+        assert single(original.actions) && original.gestures[7] == 14
+        assert profile_shared(s, 0)
+
+        // Switching the offline mouse must leave the connected one untouched.
+        update(mut s, .Configure(3))
+        assert !connected(s, 3) && suggested_name(s, .New).is_empty()
+        name_profile(mut s, "Travel", .New)
+        assert s.profiles.selected == [3, 0] && !profile_shared(s, 3)
+        assert actions(s) == mxmap.defaults() && current(s).gestures == mxmap.defaults()
+        assert s.profiles.entries[0] == original
+
+        update(mut s, .Configure(4))
+        assert suggested_name(s, .Duplicate) == "Default Copy"
+        name_profile(mut s, "Default Copy", .Duplicate)
+        assert s.profiles.selected == [3, 4] && s.undo.is_none()
+        assert actions(s) == original.actions && current(s).gestures == original.gestures
+        update(mut s, .Single)
+        assert actions(s)[7] == 14
+        let reopened = State { directory: "prefs" }
+        read_library(mut reopened)
+        assert reopened.profiles == s.profiles && reopened.profiles.entries[0] == original
+        assert mxmap.resolved(reopened.profiles)[0] == mxmap.defaults()
+        assert mxmap.resolved(reopened.profiles)[1][7] == 14
+    }
+}
+
+test "grid and list menus target the correct mouse separately from opening its details" {
+    let s = State { devices: Inventory { known: 3, connected: 2 }, active: true, report: .Connected }
+    for list in [false, true] {
+        s.list = list
+        let content = ui.key("root").child("content")
+        let parent = if list { content } else { content.child("grid") }
+        for model in mxmap.MODELS {
+            let card = parent.child("$model")
+            assert routed(mut s, card.child("open")) == .Some(.Configure(model))
+            let control = profile_control(s, model)
+            assert routed(mut s, control) == .Some(.Profiles(model))
+            assert routed(mut s, control.child("open")) == .Some(.Profiles(model))
+            assert routed(mut s, control.child("value")) == .Some(.Profiles(model))
+        }
+        s.devices.known = 1
+        assert routed(mut s, profile_control(s, 4)).is_none()
+        assert routed(mut s, profile_control(s, 3)) == .Some(.Profiles(3))
+        s.devices.known = 3
+    }
+}
+
+test "wide shared profile names leave room for the selector and sharing label" {
+    let s = State { devices: Inventory { known: 3 }, active: true, report: .Connected }
+    s.profiles.count = 4
+    s.profiles.selected = [3, 3]
+    s.profiles.entries[3].label = [87; 45]
+    s.profiles.entries[3].length = 45
+    for list in [false, true] {
+        s.list = list
+        let scene = ui.Scene.open<Msg>(256, 970.0, 620.0)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(s, mut sh, ui.OutlineText { advance: 7.0 }, draw)
+        let content = ui.key("root").child("content")
+        let parent = if list { content } else { content.child("grid") }
+        for model in mxmap.MODELS {
+            let row = parent.child("$model").child("profile")
+            let choice = scene.rect_of(profile_control(s, model)).get()?
+            let shared = scene.rect_of(row.child("shared")).get()?
+            let frame = scene.rect_of(row).get()?
+            assert choice.x + choice.w < shared.x && shared.x + shared.w < frame.x + frame.w
+            assert choice.y >= frame.y && choice.y + choice.h <= frame.y + frame.h
+        }
+    }
+}
+
+test "reloading a single-action profile cannot leave a hidden direction selected" {
+    provide { std.sys.MemFs, System, Session, std.sys.SystemProcess } {
+        std.sys.Fs.make_dir_all("prefs")?
+        let s = State {
+            page: .Setup, directory: "prefs", library_unavailable: true,
+            slot: 7, picker: true, offset: 85.0, scroll_to: .Some(130.0)
+        }
+        let p = mxmap.Profiles {}
+        p.entries[0].actions = [1, 2, 0, 0, 3, 3, 3, 3, 3]
+        std.sys.Fs.write("prefs/profiles", mxmap.encode_profiles(p))?
+        assert routed(mut s, profile_control(s, 4)) == .Some(.ReloadProfiles)
+        update(mut s, .ReloadProfiles)
+        assert s.slot == 4 && !s.picker && s.offset == 0.0 && s.scroll_to.is_none()
+        update(mut s, .Assign(7))
+        assert actions(s) == [1, 2, 0, 0, 7, 7, 7, 7, 7]
+    }
+}
+
+test "only existing private profiles reserve their names and appear in the menu" {
+    let p = mxmap.Profiles { private_used: 1 }
+    assert mxmap.can_select(p, 3, 1) && !mxmap.can_select(p, 4, 1)
+    assert !mxmap.can_select(p, 4, 2) && !mxmap.can_select(p, 3, 2)
+    assert profile_title(p, 1) == "Device Profile"
+    assert !name_problem(p, "device profile", 3).is_empty()
+    assert name_problem(mxmap.Profiles {}, "Device Profile", 3).is_empty()
+    assert name_problem(p, "MX Master 3S", 3).is_empty()
+}
+
+test "repeated duplication suggests an available name within the UTF-8 limit" {
+    provide { std.sys.MemFs, Session } {
+        std.sys.Fs.make_dir_all("prefs")?
+        let s = State { directory: "prefs" }
+        name_profile(mut s, "Default Copy", .Duplicate)
+        select_profile(mut s, 0)
+        assert suggested_name(s, .Duplicate) == "Default Copy 2"
+        name_profile(mut s, "Default Copy 2", .Duplicate)
+        select_profile(mut s, 0)
+        assert suggested_name(s, .Duplicate) == "Default Copy 3"
+        name_profile(mut s, "💻💻💻💻💻💻💻💻💻💻💻", .New)
+        let copy = suggested_name(s, .Duplicate)
+        assert copy.len() <= mxmap.NAME_LIMIT && copy.ends_with(" Copy")
+        assert name_problem(s.profiles, copy, s.profiles.count.to_u64()).is_empty()
+    }
+}
+
+priv extern service MenuTest {
+    @objc("subtitle") fn hint(item: Object) -> Option<Object>
+    @objc("state") fn checked(item: Object) -> i64
+    @objc("performActionForItemAtIndex:") fn choose(menu: Object, index: i64)
+}
+
+// Exercise the real NSMenu and its target queue without showing a popup,
+// sending mouse input or reading the user's profile library.
+@target(os: "macos")
+test "native profile menu checks the correct model and dispatches to that mouse" {
+    provide { std.sys.MemFs, System, Session, MenuTest } {
+        let pool = System.pool()
+        defer System.drain(pool)
+        let _ = System.shared(System.nsapp())
+        std.sys.Fs.make_dir_all("prefs")?
+        let s = State { directory: "prefs", devices: Inventory { known: 3, connected: 2 } }
+        name_profile(mut s, "Work", .New)
+        let menu = System.create(System.menu_class())
+        defer System.release(menu)
+        let events = System.array(System.array_class())
+        build_profile_menu(s, 3, menu, events)
+        assert System.item_count(menu) == 5
+        assert MenuTest.checked(System.item(menu, 0)) == 1
+        assert MenuTest.checked(System.item(menu, 1)) == 0
+        assert System.tag(System.item(menu, 1)) == 3
+        assert System.tag(System.item(menu, 3)) == ADD_PROFILE
+        assert System.tag(System.item(menu, 4)) == DUPLICATE_PROFILE
+        assert (System.utf8(System.title(System.item(menu, 4))).to_str() ?? "") == "Duplicate “Default”…"
+        assert System.count(events) == 0 && s.profiles.selected == [0, 3]
+        MenuTest.choose(menu, 1)
+        assert System.count(events) == 1
+        profile_command(mut s, 3, System.tag(System.at(events, 0)))
+        assert s.page == .Devices && s.model == 4 && s.profiles.selected == [3, 3]
+        assert mxmap.read_profiles("prefs/profiles")?.get()?.selected == [3, 3]
+        let next = System.create(System.menu_class())
+        defer System.release(next)
+        build_profile_menu(s, 3, next, events)
+        assert MenuTest.checked(System.item(next, 1)) == 1 && System.item_count(next) == 8
+        for i in 0..2 {
+            let item = System.item(next, i.to_i64())
+            assert MenuTest.hint(item).is_none()
+            let title = System.utf8(System.title(item)).to_str() ?? ""
+            assert title == (if i == 0 { "Default" } else { "Work" })
+        }
+        assert System.tag(System.item(next, 6)) == RENAME_PROFILE
+        assert System.tag(System.item(next, 7)) == DELETE_PROFILE
+        profile_command(mut s, 3, 0)
+        assert s.model == 4 && s.profiles.selected == [0, 3]
+    }
+}
+
+@target(os: "macos")
+test "the default dropdown lists the same choices regardless of paired devices" {
+    provide { System, MenuTest } {
+        let pool = System.pool()
+        defer System.drain(pool)
+        let _ = System.shared(System.nsapp())
+        let s = State {}
+        s.profiles.entries[0].actions[0] = 7
+        for known in [0u8, 2, 3] {
+            s.devices.known = known
+            let menu = System.create(System.menu_class())
+            defer System.release(menu)
+            build_profile_menu(s, 4, menu, System.array(System.array_class()))
+            assert System.item_count(menu) == 4
+            let first = System.item(menu, 0)
+            assert (System.utf8(System.title(first)).to_str() ?? "") == "Default"
+            assert MenuTest.checked(first) == 1 && MenuTest.hint(first).is_none()
+            assert System.tag(System.item(menu, 2)) == ADD_PROFILE
+            assert System.tag(System.item(menu, 3)) == DUPLICATE_PROFILE
+            assert profile_shared(s, 0) == (known == 3)
+        }
+    }
+}

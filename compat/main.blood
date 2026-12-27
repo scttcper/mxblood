@@ -1,0 +1,140 @@
+namespace compat
+
+// Read an OpenLogi reprogrammable-controls fixture. This command has no
+// device access and is never linked into either application executable.
+@derive(std.Json)
+priv struct Exchange { request: str, response: str }
+
+@derive(std.Json)
+priv struct Fixture { schema_version: u64, name: str, exchanges: Vec<Exchange> }
+
+@derive(Copy, Eq)
+priv enum Capability { Missing, Fixed, NoMotion, Ready }
+
+@derive(Copy)
+priv struct Row {
+    cid: [u8; 2]
+    task: [u8; 2]
+    flags: [u8; 2]
+}
+
+priv struct Report {
+    rows: Vec<Option<Row>> = []
+    device: u8 = 0
+    controls: [Capability; 5] = [.Missing; 5]
+}
+
+priv fn packet(text: str, mut out: [u8; 20]) -> bool {
+    let size = std.enc.hex_decode(text, mut out) ?? 0
+    (out[0] == 16 && size == 7) || (out[0] == 17 && size == 20)
+}
+
+// A reply can use a longer report than its request. Device, feature,
+// function and software ID must still agree. Only a complete table can
+// distinguish an absent control from a missing exchange.
+priv fn inspect(fixture: Fixture) -> Option<Report> {
+    if fixture.schema_version != 1 || fixture.name != "reprogrammable-controls" { return .None }
+    let report = Report {}
+    let feature: u8 = 0
+    for pair in fixture.exchanges {
+        let q: [u8; 20] = [0; 20]
+        let r: [u8; 20] = [0; 20]
+        if !packet(pair.request, mut q) || !packet(pair.response, mut r) ||
+            q[1] != r[1] || q[2] != r[2] || q[3] != r[3] { return .None }
+        let function = q[3] >> 4
+        if q[2] == 0 && function == 0 && q[4] == 0x1b && q[5] == 4 {
+            if r[4] == 0 || r[4] == 255 { return .None }
+            if feature != 0 && (feature != r[4] || report.device != q[1]) { return .None }
+            report.device = q[1]
+            feature = r[4]
+            continue
+        }
+        if feature == 0 || q[2] != feature { continue }
+        if q[1] != report.device { return .None }
+        if function == 0 {
+            let count = r[4].to_u64()
+            if count == 0 || (!report.rows.is_empty() && report.rows.len() != count) { return .None }
+            if report.rows.is_empty() { report.rows = Vec.filled<Option<Row>>(count, .None) }
+        } else if function == 1 {
+            let index = q[4].to_u64()
+            if r[0] != 17 || index >= report.rows.len() || report.rows[index].is_some() { return .None }
+            report.rows[index] = .Some(Row { cid: [r[4], r[5]], task: [r[6], r[7]], flags: [r[8], r[12]] })
+        }
+    }
+    if report.rows.is_empty() { return .None }
+    for item in report.rows {
+        let .Some(row) = item else { return .None }
+        if slot_of(row) is .Some(i) {
+            if report.controls[i] != .Missing { return .None }
+            report.controls[i] = if (row.flags[0] & 32) == 0 { .Fixed }
+                else if i == 4 && (row.flags[1] & 1) == 0 { .NoMotion }
+                else { .Ready }
+        }
+    }
+    .Some(move report)
+}
+
+priv fn slot_of(row: Row) -> Option<u64> {
+    let cid = mxmap.control_id(row.cid[0], row.cid[1])
+    for i in 0..mxmap.CONTROL_IDS.len() {
+        if mxmap.CONTROL_IDS[i] == cid { return .Some(i) }
+    }
+    .None
+}
+
+// Keep device row order and both halves of every CID. Extra controls are
+// important when comparing a candidate layout with a supported one.
+priv fn table(report: Report) -> str {
+    let target = if report.device == 255 { "direct" } else { "receiver" }
+    let text = "Index\tCID\tTask\tFlags\tDivert\tRaw XY\tMXBlood\tTarget\n"
+    for i in 0..report.rows.len() {
+        let .Some(row) = report.rows[i] else { continue }
+        let name = if slot_of(row) is .Some(slot) { mxmap.control_name(slot) } else { "Unmapped" }
+        let divert = (row.flags[0] & 32) != 0
+        let raw = (row.flags[1] & 1) != 0
+        text.push("$i\t0x${std.enc.hex_str(row.cid)}\t0x${std.enc.hex_str(row.task)}\t${std.enc.hex_str(row.flags)}\t$divert\t$raw\t$name\t$target\n")
+    }
+    text
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let details = !args.is_empty() && args[0] == "--table"
+        let count: u64 = if details { 2 } else { 1 }
+        if args.len() != count {
+            std.sys.Stdio.eprintln("Usage: blood run compat.main -- [--table] reprogrammable-controls.json")
+            return 64
+        }
+        let bytes = std.sys.Fs.read_regular_bounded(args[args.len() - 1], 1_048_576) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Expected a readable regular file of at most 1 MiB.")
+                return 2
+            }
+        }
+        let fixture = std.json.decode<Fixture>(std.text.from_utf8_slice(bytes.view_of()) ?? "") catch {
+            std.json.Bad { .. } => { std.sys.Stdio.eprintln("Invalid device fixture."); return 2 }
+        }
+        let .Some(report) = inspect(fixture) else {
+            std.sys.Stdio.eprintln("Expected a complete, matching ReprogControlsV4 exchange table.")
+            return 2
+        }
+        let result: u8 = if report.controls == [.Ready; 5] { 0 } else { 1 }
+        if details {
+            std.sys.Stdio.write_out(table(report))?
+            return result
+        }
+        for i in 0..mxmap.CONTROL_IDS.len() {
+            let description = match report.controls[i] {
+                .Missing => "missing"
+                .Fixed => "no temporary diversion"
+                .NoMotion => "no raw XY motion"
+                .Ready => "OK"
+            }
+            std.sys.Stdio.write_out("${mxmap.control_name(i)} (${mxmap.CONTROL_IDS[i]})  $description\n")?
+        }
+        if report.device != 255 { std.sys.Stdio.write_out("Receiver capture. Bluetooth still needs a separate test.\n")? }
+        std.sys.Stdio.write_out("This checks the control layout only. Verify the product ID and behavior on hardware.\n")?
+        result
+    }
+}

@@ -1,0 +1,144 @@
+name: macOS
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      draft_release:
+        description: Sign, notarize and draft a release from the selected version tag
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  lint:
+    name: Check scripts and workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run ShellCheck and actionlint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shellcheck ./*.sh scripts/*.sh
+          archive=actionlint_1.7.12_linux_amd64.tar.gz
+          gh release download v1.7.12 --repo rhysd/actionlint --pattern "$archive" --dir "$RUNNER_TEMP"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"
+
+  verify:
+    needs: lint
+    name: Test and package on Apple silicon
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check release tag
+        if: startsWith(github.ref, 'refs/tags/') || inputs.draft_release
+        run: |
+          version=$(plutil -extract CFBundleShortVersionString raw mac/Info.plist)
+          if [[ "$GITHUB_REF_TYPE" != tag || "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Select tag v$version to match the application version."
+            exit 1
+          fi
+      - name: Set up the pinned Blood toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/setup.sh
+      - name: Run guarded tests and verify isolated installs
+        env:
+          BLOOD_OFFLINE: '1'
+        run: |
+          ./test.sh --ci
+          git diff --exit-code -- workspace.blood package.lock scripts/blood.sha256
+      - name: Build and mount the preview disk image
+        run: ./package.sh
+      - name: Save preview and checksum
+        if: ${{ !inputs.draft_release }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MXBlood-arm64-preview
+          path: build/preview/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Pass the tested ZIP to the signing job
+        if: inputs.draft_release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-app
+          path: |
+            build/MXBlood.zip
+            build/MXBlood.zip.sha256
+            build/MXBlood.inputs
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  sign:
+    name: Sign and notarize
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && inputs.draft_release && startsWith(github.ref, 'refs/tags/v')
+    environment: distribution
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tested-app
+          path: build
+      - name: Sign, notarize, staple and verify
+        env:
+          DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          DEVELOPER_ID_PASSWORD: ${{ secrets.DEVELOPER_ID_PASSWORD }}
+          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: ./scripts/sign-release.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notarized-dmg
+          path: build/release/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  draft:
+    name: Create a draft for review
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notarized-dmg
+      - name: Check the tag and attach the verified download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          file="MXBlood-${GITHUB_REF_NAME#v}-arm64.dmg"
+          sha256sum -c "$file.sha256"
+          gh release create "$GITHUB_REF_NAME" "$file" "$file.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes \
+            --title "MXBlood ${GITHUB_REF_NAME#v}"

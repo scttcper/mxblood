@@ -1,0 +1,604 @@
+namespace editor
+
+// Drive the same view and message queue as the real window. No HID manager,
+// shortcut permissions, user defaults, window server or login service required.
+priv fn click(mut s: State, width: f32, height: f32, x: f32, y: f32) -> Option<Msg> {
+    let w = ui.Scene.open<Msg>(256, width, height)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText { advance: 6.7 }, draw)
+    s.queue.clear()
+    w.input_with(mut s, .Move { x, y }, draw, on)
+    w.input_with(mut s, .Down { x, y }, draw, on)
+    w.input_with(mut s, .Up { x, y }, draw, on)
+    if s.queue.len() == 1 { .Some(s.queue[0]) } else { .None }
+}
+
+test "cards, list rows and the view selector hit the intended device" {
+    let s = State { devices: Inventory { known: 3, connected: 2 } }
+    assert click(mut s, 1100.0, 690.0, 290.0, 290.0) == .Some(.Configure(4))
+    assert click(mut s, 1100.0, 690.0, 820.0, 290.0) == .Some(.Configure(3))
+    assert click(mut s, 1100.0, 690.0, 1000.0, 35.0) == .Some(.Pair)
+    assert click(mut s, 1100.0, 690.0, 880.0, 35.0) == .Some(.Settings)
+    s.list = true
+    assert click(mut s, 1100.0, 690.0, 120.0, 140.0) == .Some(.Configure(4))
+    assert click(mut s, 1100.0, 690.0, 120.0, 302.0) == .Some(.Configure(3))
+}
+
+test "every physical pin and label selects the right button at three sizes" {
+    let s = State { page: .Setup, active: true }
+    let sizes: [(f32, f32); 3] = [(970.0, 620.0), (1100.0, 690.0), (1420.0, 860.0)]
+    let slots: [u64; 6] = [0, 1, 2, 3, 4, 9]
+    for (width, height) in sizes {
+        let sidebar = std.num.min<f32>(348.0, std.num.max<f32>(290.0, width * 0.29))
+        let top = HEADER_HEIGHT + 1.0 + 36.0
+        let d = diagram_size(width - sidebar - 1.0, height - top)
+        for slot in slots {
+            let m = link(d, slot)
+            let label = click(mut s, width, height, m.x + d.box_w * 0.5, m.y + top)
+            let pin = click(mut s, width, height, m.pin.x, m.pin.y + top)
+            assert label == .Some(.Select(slot))
+            assert pin == .Some(.Select(slot))
+        }
+    }
+}
+
+test "the gesture editor allows selecting every direction, choosing an action, and using a single action" {
+    let s = State { page: .Setup }
+    let order: [u64; 5] = [5, 6, 7, 8, 4]
+    for i in 0..5 {
+        assert click(mut s, 1100.0, 690.0, 895.0, 210.0 + i.to_f32() * 60.0) == .Some(.Select(order[i]))
+    }
+    assert click(mut s, 1100.0, 690.0, 900.0, 525.0) == .Some(.Picker)
+    assert click(mut s, 1100.0, 690.0, 900.0, 590.0) == .Some(.Single)
+    s.picker = true
+    assert click(mut s, 1100.0, 690.0, 892.0, 110.0) == .Some(.Picker)
+    assert click(mut s, 1100.0, 690.0, 892.0, 170.0) == .Some(.Assign(0))
+    assert click(mut s, 1100.0, 690.0, 892.0, 275.0) == .Some(.Assign(1))
+}
+
+test "an edit is saved immediately, can be undone, and never alters a running mouse in tests" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, System, Session } {
+        std.sys.Fs.make_dir_all("settings")?
+        let s = State { directory: "settings" }
+        update(mut s, .Configure(4))
+        update(mut s, .Select(0))
+        update(mut s, .Picker)
+        assert s.picker
+        update(mut s, .Assign(7))
+        assert !s.picker
+        assert actions(s)[0] == 7
+        assert mxmap.resolved(mxmap.read_profiles("settings/profiles")? ?? mxmap.Profiles {})[1] == actions(s)
+        assert !std.sys.Fs.exists("settings/profiles.new")?
+        update(mut s, .Undo)
+        assert actions(s) == mxmap.defaults()
+        assert s.undo.is_none()
+        assert mxmap.resolved(mxmap.read_profiles("settings/profiles")? ?? mxmap.Profiles {})[1] == mxmap.defaults()
+        update(mut s, .Select(7))
+        update(mut s, .Assign(14))
+        update(mut s, .Single)
+        assert single(actions(s))
+        update(mut s, .Assign(8))
+        assert actions(s)[7] == 8
+        update(mut s, .Single)
+        assert actions(s)[7] == 14
+        assert actions(s)[4] == 8
+        update(mut s, .Reset)
+        assert actions(s) == mxmap.defaults()
+    }
+}
+
+test "the single-action setting remembers custom directions after relaunch" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, System, Session } {
+        std.sys.Fs.make_dir_all("settings")?
+        let s = State { directory: "settings", page: .Setup, slot: 7 }
+        update(mut s, .Assign(14))
+        update(mut s, .Select(8))
+        update(mut s, .Assign(15))
+        update(mut s, .Single)
+        update(mut s, .Assign(11))
+        let reopened = State { directory: "settings", page: .Setup }
+        read_library(mut reopened)
+        assert actions(reopened) == [1, 2, 0, 0, 11, 11, 11, 11, 11]
+        update(mut reopened, .Single)
+        assert actions(reopened) == [1, 2, 0, 0, 11, 3, 4, 14, 15]
+    }
+}
+
+test "a failed save leaves the active profile and undo entry unchanged" {
+    provide { std.sys.Fs.Empty, System, Session, std.sys.SystemProcess } {
+        let s = State { page: .Setup, slot: 0, directory: "missing" }
+        update(mut s, .Assign(7))
+        assert actions(s) == mxmap.defaults()
+        assert s.undo.is_none()
+        assert !s.error.is_empty()
+        update(mut s, .Single)
+        assert !single(actions(s))
+        assert !s.error.is_empty()
+    }
+}
+
+test "connected status tracks the live mapper even after the last mouse disconnects" {
+    let s = State {
+        active: true, devices: Inventory { known: 3, connected: 2 }
+        devices_token: 7, device_status: (128 + 55) << 8
+    }
+    assert connected(s, 4) && !connected(s, 3)
+    assert bits(s, 4) & 127 == 55
+    s.device_status = 0
+    assert known(s, 4) && !connected(s, 4)
+    s.device_status = 128 + 43
+    assert !connected(s, 4) && connected(s, 3)
+    s.active = false
+    assert bits(s, 3) == 0
+}
+
+test "unmapped wheel and offline device views do not change the active profile" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, System, Session } {
+        let s = State { directory: "unused" }
+        update(mut s, .Configure(3))
+        assert !connected(s, 3)
+        update(mut s, .Select(9))
+        update(mut s, .Picker)
+        assert !s.picker
+        update(mut s, .Assign(3))
+        assert actions(s) == mxmap.defaults()
+        assert !std.sys.Fs.exists("unused/profile")?
+        update(mut s, .Back)
+        assert s.page == .Devices
+    }
+}
+
+test "scrolling the small action picker reaches Undo at the bottom" {
+    let s = State { page: .Setup, picker: true }
+    let w = ui.Scene.open<Msg>(256, 970.0, 620.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText { advance: 6.7 }
+    let area = action_area()
+    let _ = w.step_with(s, mut sh, text, draw)
+    assert w.scroll_of(area) == 0.0
+    w.input_with(mut s, .Wheel { x: 810.0, y: 330.0, dy: 700.0 }, draw, on)
+    let _ = w.step_with(s, mut sh, text, draw)
+    assert w.scroll_of(area) > 100.0
+    let .Some(last) = w.rect_of(area.index(12)) else { assert false; return }
+    assert last.y > HEADER_HEIGHT + 70.0 && last.y + last.h <= 574.0
+    let x = last.x + last.w * 0.5
+    let y = last.y + last.h * 0.5
+    w.input_with(mut s, .Down { x, y }, draw, on)
+    w.input_with(mut s, .Up { x, y }, draw, on)
+    assert s.queue.len() == 1 && s.queue[0] == .Assign(12)
+}
+
+test "keyboard direction keys select without performing the mapping" {
+    let s = State { page: .Setup }
+    let w = ui.Scene.open<Msg>(256, 1100.0, 690.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Left }, draw, on)
+    w.input_with(mut s, .Key { key: .Right }, draw, on)
+    w.input_with(mut s, .Key { key: .Down }, draw, on)
+    w.input_with(mut s, .Key { key: .Up }, draw, on)
+    w.input_with(mut s, .Key { key: .Escape }, draw, on)
+    assert s.queue.len() == 5
+    assert s.queue[0] == .Select(7) && s.queue[1] == .Select(8)
+    assert s.queue[2] == .Select(6) && s.queue[3] == .Select(5)
+    assert s.queue[4] == .Back
+    assert actions(s) == mxmap.defaults()
+}
+
+test "closed screens keep no texture slots and setup needs just one photo" {
+    let s = State { devices: Inventory { known: 3, connected: 2 } }
+    assert needs_art(s, 0) && needs_art(s, 2)
+    assert !needs_art(s, 1) && !needs_art(s, 3)
+    s.page = .Setup
+    assert !needs_art(s, 0) && needs_art(s, 1) && !needs_art(s, 2) && !needs_art(s, 3)
+    s.model = 3
+    assert !needs_art(s, 1) && needs_art(s, 3)
+    s.page = .Settings
+    for i in 0..6 { assert !needs_art(s, i) }
+}
+
+test "list rows use only thumbnails and other views keep full-size photos" {
+    let s = State { list: true, devices: Inventory { known: 3, connected: 2 } }
+    for i in 0..4 { assert !needs_art(s, i) }
+    assert needs_art(s, 4) && needs_art(s, 5)
+    assert art_index(s, 4, false) == 4 && art_index(s, 3, false) == 5
+    s.devices.known = 2
+    assert needs_art(s, 4) && !needs_art(s, 5)
+    s.devices.known = 3
+    s.list = false
+    assert needs_art(s, 0) && needs_art(s, 2) && !needs_art(s, 4) && !needs_art(s, 5)
+    assert art_index(s, 4, false) == 0 && art_index(s, 3, false) == 2
+    // A saved list preference must not affect the large photos.
+    s.list = true
+    s.page = .Add
+    assert needs_art(s, 0) && art_index(s, 4, false) == 0
+    for i in 1..6 { assert !needs_art(s, i) }
+    s.page = .Setup
+    assert needs_art(s, 1) && art_index(s, 4, true) == 1
+    assert !needs_art(s, 4) && !needs_art(s, 5)
+    s.model = 3
+    assert needs_art(s, 3) && art_index(s, 3, true) == 3
+}
+
+test "the Mode Shift default is named the same in the picker and diagram" {
+    assert choice_label(3, 0) == mxmap.assignment(3, 0)
+    assert choice_label(2, 0) != choice_label(2, 16)
+}
+
+test "view settings and pairing affordances route to separate actions" {
+    let s = State { page: .Settings, active: true, login: 1 }
+    assert click(mut s, 1100.0, 690.0, 880.0, 235.0) == .Some(.ToggleLogin)
+    assert click(mut s, 1100.0, 690.0, 860.0, 165.0) == .Some(.Shortcuts(.Pause))
+    assert click(mut s, 1100.0, 690.0, 880.0, 365.0) == .Some(.Layout(true))
+    assert click(mut s, 1100.0, 690.0, 860.0, 435.0) == .Some(.Bluetooth)
+    s.page = .Add
+    let actions = ui.key("root").child("body").child("connect").child("pairing").child("actions")
+    assert routed(mut s, actions.child("open")) == .Some(.Bluetooth)
+    assert routed(mut s, actions.child("refresh")) == .Some(.Refresh)
+}
+
+test "page titles, subtitles and dividers stay put across navigation" {
+    let root = ui.key("root")
+    let title = root.child("header").child("heading")
+    let sizes: [(f32, f32, f32); 4] = [
+        (970.0, 620.0, 0.0), (1100.0, 650.0, 0.0), (1338.0, 650.0, 0.0), (1100.0, 684.0, 34.0)
+    ]
+    for (width, height, inset) in sizes {
+        let s = State { active: true, title_inset: inset, devices: Inventory { known: 3, connected: 2 } }
+        let w = ui.Scene.open<Msg>(256, width, height)
+        let sh = ui.FakeShell {}
+        let font = ui.OutlineText { advance: 6.7 }
+        let _ = w.step_with(s, mut sh, font, draw)
+        let .Some(top) = w.rect_of(title.child("title")) else { assert false; return }
+        let .Some(lower) = w.rect_of(title.child("subtitle")) else { assert false; return }
+        assert top.x == 24.0 && top.y >= inset && lower.y > top.y
+        let pages: [Page; 5] = [.Settings, .Devices, .Setup, .Settings, .Add]
+        for page in pages {
+            s.page = page
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, font, draw)
+            let .Some(heading) = w.rect_of(title.child("title")) else { assert false; return }
+            let .Some(sub) = w.rect_of(title.child("subtitle")) else { assert false; return }
+            let .Some(divider) = w.rect_of(root.child("header-line")) else { assert false; return }
+            assert heading.x == top.x && heading.y == top.y && heading.h == top.h
+            assert sub.x == lower.x && sub.y == lower.y && sub.h == lower.h
+            assert divider.y == inset + HEADER_HEIGHT && divider.h == 1.0
+            if page != .Devices {
+                let expected: Msg = if page == .Settings { .Back } else { .Devices }
+                assert click(mut s, width, height, width - 53.0, inset + 39.0) == .Some(expected)
+            }
+        }
+    }
+}
+
+test "the connection and battery share the subtitle and never shift the device name" {
+    let header_id = ui.key("root").child("header")
+    let heading_id = header_id.child("heading")
+    let subtitle = heading_id.child("subtitle")
+    let s = State {
+        page: .Setup, active: true, devices_token: 0, device_status: 183 << 8
+        undo: .Some(mxmap.Profile {})
+    }
+    s.profiles.entries[0].actions = [7; 9]
+    let scene = ui.Scene.open<Msg>(256, 970.0, 620.0)
+    let sh = ui.FakeShell {}
+    let font = ui.OutlineText { advance: 6.7 }
+    let _ = scene.step_with(s, mut sh, font, draw)
+    let .Some(top) = scene.rect_of(heading_id.child("title")) else { assert false; return }
+    let .Some(status) = scene.rect_of(subtitle.child("connection")) else { assert false; return }
+    let .Some(battery) = scene.rect_of(subtitle.child("battery")) else { assert false; return }
+    let .Some(undo) = scene.rect_of(header_id.child("undo")) else { assert false; return }
+    assert top.x == status.x && top.y + top.h < status.y
+    assert battery.x > status.x + status.w && battery.x + battery.w < undo.x
+    assert status.y + status.h * 0.5 == battery.y + battery.h * 0.5
+    // Connected without a reading, then offline.
+    for word in [128u64, 0] {
+        s.device_status = word << 8
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, font, draw)
+        assert scene.rect_of(subtitle.child("battery")).is_none()
+        let .Some(name) = scene.rect_of(heading_id.child("title")) else { assert false; return }
+        let .Some(info) = scene.rect_of(subtitle.child("connection")) else { assert false; return }
+        assert name.x == top.x && name.y == top.y && info.y == status.y
+    }
+}
+
+test "the Settings button belongs to Devices and mouse details only show editing actions" {
+    let s = State { active: true, devices: Inventory { known: 3, connected: 2 } }
+    let bar = ui.key("root").child("header")
+    assert routed(mut s, bar.child("prefs")) == .Some(.Settings)
+    s.page = .Setup
+    for model in [3u8, 4] {
+        s.model = model
+        assert routed(mut s, bar.child("prefs")).is_none()
+        assert routed(mut s, bar.child("done")) == .Some(.Devices)
+    }
+    s.undo = .Some(current(s))
+    s.profiles.entries[0].actions[0] = 7
+    s.picker = true
+    assert routed(mut s, bar.child("prefs")).is_none()
+    assert routed(mut s, bar.child("undo")) == .Some(.Undo)
+    assert routed(mut s, bar.child("reset")) == .Some(.Reset)
+    assert routed(mut s, bar.child("done")) == .Some(.Devices)
+}
+
+test "Done in Settings returns to the originating page and keeps the selected button" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, System, Session } {
+        let pages: [Page; 3] = [.Devices, .Setup, .Add]
+        for page in pages {
+            let s = State { page: .Settings, previous: page, slot: 7 }
+            let .Some(msg) = routed(mut s, ui.key("root").child("header").child("done")) else { assert false; return }
+            update(mut s, msg)
+            assert s.page == page && s.slot == 7
+        }
+    }
+}
+
+test "the title-bar fallback keeps headers below the window controls and the diagram aligned" {
+    let s = State { devices: Inventory { known: 3, connected: 2 }, active: true, title_inset: 34.0 }
+    assert click(mut s, 1100.0, 724.0, 880.0, 22.0).is_none()
+    assert click(mut s, 1100.0, 724.0, 880.0, 73.0) == .Some(.Settings)
+    s.page = .Setup
+    assert click(mut s, 1100.0, 724.0, 1040.0, 23.0).is_none()
+    assert click(mut s, 1100.0, 724.0, 1040.0, 73.0) == .Some(.Devices)
+    let pin = link(diagram_size(780.0, 575.0), 1).pin
+    assert click(mut s, 1100.0, 724.0, pin.x, pin.y + 149.0) == .Some(.Select(1))
+    assert click(mut s, 1100.0, 724.0, 1020.0, 690.0) != .Some(.Shortcuts(.Pause))
+}
+
+test "the picker thumb tracks the wheel and dragging it reaches both ends" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, System, Session } {
+        let s = State { page: .Setup, picker: true }
+        let w = ui.Scene.open<Msg>(256, 970.0, 620.0)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText { advance: 6.7 }
+        let rail = ui.key("root").child("workspace").child("inspector").child("scroller").child("rail")
+        let _ = w.step_with(s, mut sh, text, draw)
+        let .Some(track) = w.rect_of(rail) else { assert false; return }
+        let .Some(bar) = w.rect_of(rail.child("thumb")) else { assert false; return }
+        assert bar.y == track.y + 4.0 && bar.h < track.h
+        w.input_with(mut s, .Wheel { x: 810.0, y: 330.0, dy: 1000.0 }, draw, on)
+        sync_scroll(mut w, mut s)
+        let _ = w.step_with(s, mut sh, text, draw)
+        let .Some(bottom) = w.rect_of(rail.child("thumb")) else { assert false; return }
+        assert s.offset > 280.0 && s.offset < 300.0
+        assert (bottom.y + bottom.h - (track.y + track.h - 4.0)).abs() < 1.0
+        let x = bottom.x + bottom.w * 0.5
+        let y = bottom.y + bottom.h * 0.5
+        let events: [ui.Input; 7] = [
+            .Down { x, y }, .Move { x, y: y - 60.0 }, .Move { x, y: y - 260.0 },
+            .Up { x, y: y - 260.0 }, .Key { key: .End }, .Key { key: .PageUp }, .Key { key: .PageDown }
+        ]
+        for i in 0..events.len() {
+            w.input_with(mut s, events[i], draw, on)
+            let queue = std.mem.take(mut s.queue)
+            for msg in queue { update(mut s, msg) }
+            sync_scroll(mut w, mut s)
+            let _ = w.step_with(s, mut sh, text, draw)
+            if i == 1 { assert s.offset > 100.0 && s.offset < 250.0 }
+            if i == 2 || i == 3 || i == 5 { assert s.offset == 0.0 }
+            if i == 4 || i == 6 { assert s.offset > 280.0 }
+        }
+        assert actions(s) == mxmap.defaults()
+        let large = ui.Scene.open<Msg>(256, 1440.0, 960.0)
+        let _ = large.step_with(s, mut sh, text, draw)
+        assert large.rect_of(rail).is_none()
+    }
+}
+
+// Check hit targets on the smallest supported window. Send no message to
+// macOS or the live helper, even for buttons that would normally do so.
+priv fn routed(mut s: State, control: ui.Id) -> Option<Msg> {
+    let w = ui.Scene.open<Msg>(256, 970.0, 620.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText { advance: 6.7 }, draw)
+    let .Some(r) = w.rect_of(control) else { return .None }
+    if r.x < 0.0 || r.y < 0.0 || r.x + r.w > 970.0 || r.y + r.h > 620.0 { return .None }
+    click(mut s, 970.0, 620.0, r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+test "normal use has no service controls while paused shortcuts can be resumed" {
+    let s = State { active: true, report: .Connected }
+    let notice = ui.key("root").child("notice")
+    assert !show_notice(s)
+    assert routed(mut s, notice.child("resume")).is_none()
+    s.page = .Setup
+    assert !show_notice(s)
+    s.report = .Waiting
+    assert !show_notice(s)
+    s.active = false
+    s.report = .Stopped
+    assert !needs_guide(s, false)
+    assert show_notice(s)
+    assert routed(mut s, notice.child("resume")) == .Some(.Shortcuts(.Enable))
+    s.report = .Denied
+    assert routed(mut s, notice.child("guide")) == .Some(.Guide)
+    s.error = "Couldn’t save your shortcuts."
+    assert routed(mut s, notice.child("dismiss")) == .Some(.Dismiss)
+    s.error = ""
+    s.page = .Settings
+    assert !show_notice(s)
+    let settings = ui.key("root").child("body").child("settings")
+    assert routed(mut s, settings.child("service").child("buttons").child("guide")) == .Some(.Guide)
+    s.active = true
+    s.report = .Connected
+    assert routed(mut s, settings.child("about").child("guide")) == .Some(.Guide)
+}
+
+test "setup switches between an explicit request, the correct settings pane, retry and success" {
+    let s = State { page: .Guide, onboarding: true }
+    let guide = ui.key("root").child("guide").child("body").child("checklist")
+    let access = guide.child("access").child("details").child("actions")
+    let pair = guide.child("mouse").child("details").child("pair")
+    assert needs_guide(s, false) && !needs_guide(s, true)
+    assert routed(mut s, pair.child("bluetooth")) == .Some(.Bluetooth)
+    assert routed(mut s, pair.child("refresh")) == .Some(.Refresh)
+    assert routed(mut s, access.child("enable")) == .Some(.Shortcuts(.RequestAccess))
+    assert routed(mut s, access.child("privacy")).is_none()
+    assert routed(mut s, guide.child("finish").child("back")) == .Some(.Back)
+    assert routed(mut s, guide.child("startup").child("toggle")) == .Some(.ToggleLogin)
+    s.report = .Denied
+    s.error = "Shortcut access is still off. Check System Settings, then try again."
+    assert needs_guide(s, false)
+    assert permission_note(s).contains("MXBlood Shortcuts.app")
+    assert permission_note(s).contains("System & App Protection Override")
+    assert routed(mut s, access.child("privacy")) == .Some(.CopyAndOpenAccess)
+    let browse = guide.child("access").child("details").child("picker").child("browse")
+    assert routed(mut s, browse.child("reveal")) == .Some(.RevealMapper)
+    assert routed(mut s, access.child("enable")) == .Some(.Shortcuts(.RequestAccess))
+    assert routed(mut s, access.child("retry")) == .Some(.Shortcuts(.Enable))
+    s.app = "/Applications/MXBlood.app"
+    assert helper_path(s) == "/Applications/MXBlood.app/Contents/Library/LoginItems/MXBlood Shortcuts.app"
+    s.modern_privacy = false
+    assert permission_note(s).contains("MXBlood Shortcuts.app")
+    assert permission_note(s).contains("Accessibility")
+    assert !permission_note(s).contains("Recently Requested")
+    s.error = ""
+    s.login = 2
+    assert routed(mut s, guide.child("startup").child("allow")) == .Some(.LoginSettings)
+    s.report = .HidFailed
+    assert routed(mut s, access.child("retry")) == .Some(.Shortcuts(.Enable))
+    s.active = true
+    s.report = .Connected
+    s.device_status = 183 << 8
+    assert !needs_guide(s, false)
+    assert routed(mut s, access.child("review")) == .Some(.OpenAccess)
+    assert routed(mut s, guide.child("finish").child("done")) == .Some(.Back)
+    assert routed(mut s, guide.child("finish").child("back")).is_none()
+    assert !show_notice(s)
+}
+
+test "setup remembers a dismissal and can reopen from Settings without changing startup" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("prefs")?
+        let s = State { directory: "prefs", onboarding: true, page: .Guide }
+        leave_guide(mut s)
+        assert std.sys.Fs.read_text("prefs/welcome")? == "done"
+        assert !s.onboarding && s.page == .Devices && !s.active
+        assert !std.sys.Fs.exists("prefs/profile")?
+        s.guide_from = .Settings
+        s.page = .Guide
+        s.login = 1
+        leave_guide(mut s)
+        assert s.page == .Settings && s.login == 1
+        s.active = true
+        s.device_status = 152
+        s.page = .Guide
+        leave_guide(mut s)
+        assert s.page == .Settings && s.login == 1
+    }
+}
+
+test "Done finishes setup without choosing a mouse or starting another edit" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, System, Session } {
+        std.sys.Fs.make_dir_all("prefs")?
+        let finish = ui.key("root").child("guide").child("body").child("checklist").child("finish")
+        let s = State {
+            directory: "prefs", page: .Guide, onboarding: true, active: true, report: .Connected
+            model: 3, slot: 7, device_status: 183 << 8, login: 0
+        }
+        let pages: [Page; 3] = [.Devices, .Settings, .Setup]
+        for page in pages {
+            s.page = .Guide
+            s.guide_from = page
+            assert routed(mut s, finish.child("back")).is_none()
+            let .Some(msg) = routed(mut s, finish.child("done")) else { assert false; return }
+            update(mut s, msg)
+            assert s.page == page && !s.onboarding
+            assert s.model == 3 && s.slot == 7 && s.login == 0
+            assert std.sys.Fs.read_text("prefs/welcome")? == "done"
+            assert !std.sys.Fs.exists("prefs/profile")?
+        }
+    }
+}
+
+test "pausing uses actual connections since the last Bluetooth scan" {
+    let s = State { active: true, devices_token: 7, devices: Inventory { known: 2, connected: 2 } }
+    track_devices(mut s, mxmap.PROFILE_SUPPORT)
+    assert s.devices.connected == 2
+    track_devices(mut s, mxmap.with_device(mxmap.PROFILE_SUPPORT, 4, 55))
+    track_devices(mut s, mxmap.with_device(mxmap.PROFILE_SUPPORT, 3, 70))
+    s.active = false
+    track_devices(mut s, 0)
+    assert known(s, 4) && !connected(s, 4)
+    assert known(s, 3) && connected(s, 3) && bits(s, 3) == 0
+}
+
+test "a silent access check waits for a new reply, including a second denial" {
+    provide { std.sys.MemFs } {
+        let path = "session"
+        std.sys.write_text(path, mxmap.report_text(.Denied))?
+        let check = Change { action: .Enable, started: 0, previous: .Denied, written: report_time(path) }
+        let s = State { pending: .Some(check), report: .Denied }
+        finish_change(mut s, path, 1)
+        assert s.pending.is_some() && s.error.is_empty()
+        s.active = true
+        finish_change(mut s, path, 2)
+        assert s.pending.is_some() && !shortcuts_enabled(s)
+        s.active = false
+        let old = check
+        old.written -= 1
+        s.pending = .Some(old)
+        finish_change(mut s, path, 3)
+        assert s.pending.is_none() && s.error.contains("MXBlood Shortcuts")
+        old.action = .RequestAccess
+        s.pending = .Some(old)
+        s.error = ""
+        finish_change(mut s, path, 3)
+        assert s.pending.is_none() && s.error.is_empty()
+        s.pending = .Some(check)
+        s.active = true
+        s.report = .Waiting
+        finish_change(mut s, path, 4)
+        assert s.pending.is_none() && s.error.is_empty() && shortcuts_enabled(s)
+        s.pending = .Some(Change { action: .Pause, started: 4, previous: .Waiting, written: 0 })
+        s.report = .Stopped
+        finish_change(mut s, path, 5)
+        assert s.pending.is_some() && !shortcuts_enabled(s)
+        s.active = false
+        finish_change(mut s, path, 6)
+        assert s.pending.is_none() && !needs_guide(s, false)
+        s.pending = .Some(check)
+        finish_change(mut s, path, 4_000_000_000)
+        assert s.pending.is_none() && !s.error.is_empty()
+    }
+}
+
+test "tiles stay compact and centered for one or both mice across window sizes" {
+    let s = State { devices: Inventory { known: 3 }, active: true, report: .Connected }
+    let grid = ui.key("root").child("content").child("grid")
+    for width in [970.0f32, 1100.0, 1338.0, 1600.0] {
+        let scene = ui.Scene.open<Msg>(256, width, 620.0)
+        let sh = ui.FakeShell {}
+        for known in [3u8, 2u8] {
+            s.devices.known = known
+            scene.invalidate()
+            let _ = scene.step_with(s, mut sh, ui.OutlineText { advance: 6.7 }, draw)
+            assert !scene.reads_viewport()
+            let first = scene.rect_of(grid.child("4")).get()?
+            assert first.w <= 440.0 && first.h <= 360.0 && first.x >= 24.0
+            let last = scene.rect_of(grid.child("3"))
+            if known == 3 {
+                let second = last.get()?
+                assert first.w == second.w && first.h == second.h
+                assert (second.x - first.x - first.w - CARD_GAP).abs() < 1.0
+                assert (first.x + second.x + second.w - width).abs() < 1.0
+            } else {
+                assert last.is_none() && (2.0 * first.x + first.w - width).abs() < 1.0
+            }
+        }
+    }
+}
+
+test "all pages allow the host to lay out a dragged window synchronously" {
+    let s = State { devices: Inventory { known: 3 }, list: true }
+    let scene = ui.Scene.open<Msg>(256, 970.0, 620.0)
+    let sh = ui.FakeShell {}
+    for page in [Page.Devices, .Setup, .Settings, .Add, .Guide] {
+        s.page = page
+        s.picker = page == .Setup
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText { advance: 6.7 }, draw)
+        assert !scene.reads_viewport()
+    }
+}

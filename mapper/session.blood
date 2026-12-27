@@ -1,0 +1,148 @@
+namespace mapper
+
+@repr(C, u8) @derive(Copy, Eq)
+priv enum Mode { Live, Probe, Idle }
+
+@repr(C, u8) @derive(Copy, Eq)
+priv enum RunState { Running, Paused, Denied }
+
+// FFI MutPtr.read requires a Copy context. We keep both fixed-size mouse
+// states inline so a callback needs no heap allocation or shared pointers.
+@repr(C) @derive(Copy)
+priv struct Mouse {
+    device: Ref = Ref {}
+    model: u8 = 0
+    feature: u8 = 0
+    pending: u8 = 0
+    attempts: u8 = 0
+    ready: bool = false
+    failed: bool = false
+    expires: f64 = 0.0
+    state: [i64; 8] = [0; 8]
+    battery: u8 = 0
+    charge: u8 = 0
+    legacy: bool = false
+}
+
+@repr(C) @derive(Copy)
+priv struct Agent {
+    mode: Mode = .Live
+    devices: [Mouse; 2] = [Mouse {}, Mouse {}]
+    mappings: [[u8; 9]; 2] = [[0; 9]; 2]
+    state: RunState = .Running
+    reload: bool = false
+    status_fd: i32 = -1
+    devices_token: i32 = -1
+}
+
+priv fn status(fd: i32, value: mxmap.Report) needs { Mac } {
+    let text = mxmap.report_text(value)
+    if fd >= 0 && Mac.write_at(fd, text, 0) == text.len().to_i64() {
+        let _ = Mac.truncate(fd, text.len().to_i64())
+    }
+}
+
+priv fn pending(a: Agent) -> bool {
+    for d in a.devices {
+        if d.model != 0 && !d.ready && !d.failed { return true }
+    }
+    false
+}
+
+priv fn refresh(a: Agent) needs { Mac } {
+    let connected: u64 = 0
+    let failed = false
+    let devices: u64 = 0
+    for d in a.devices {
+        if d.failed { failed = true }
+        if d.ready {
+            connected += 1
+            devices = mxmap.with_device(devices, d.model, d.charge)
+        }
+    }
+    if a.devices_token >= 0 { let _ = Mac.publish(a.devices_token, devices | mxmap.PROFILE_SUPPORT) }
+    if connected == 2 { status(a.status_fd, .TwoConnected) }
+    else if connected == 1 { status(a.status_fd, .Connected) }
+    else if failed { status(a.status_fd, .DeviceFailed) }
+    else if pending(a) { status(a.status_fd, .Connecting) }
+    else { status(a.status_fd, .Waiting) }
+}
+
+priv fn send(d: Mouse, slot: u8, enable: bool) -> bool needs { Mac } {
+    let report: [u8; 20] = [0; 20]
+    mxmap.request(d.feature, slot, enable, mut report) && Mac.send(d.device, 1, 17, report) == 0
+}
+
+priv fn restore(d: Mouse, actions: [u8], mode: Mode) needs { Mac } {
+    if mode != .Live || d.feature == 0 { return }
+    for i in 0..5 {
+        if i == 4 || actions[i] != 0 { let _ = send(d, i.to_u8(), false) }
+    }
+}
+
+priv fn reject(mut d: Mouse, actions: [u8], mode: Mode) needs { Mac } {
+    restore(d, actions, mode)
+    d.feature = 0
+    d.failed = true
+    d.ready = false
+}
+
+// Bluetooth can be visible before the mouse responds after wake. Only
+// retry discovery, before any button has been diverted.
+priv const DISCOVERY_LIMIT: u8 = 3
+priv const REPLY_TIMEOUT: f64 = 4.0
+
+priv fn now_seconds() -> f64 { std.perf.now_ns().to_f64() / 1_000_000_000.0 }
+
+// Each accepted reply advances to a new command with its own deadline.
+// An unrelated packet never extends the wait.
+priv fn advance_setup(mut d: Mouse, actions: [u8], reply: u8, now: f64) {
+    if d.feature == 0 { d.feature = reply } else { d.pending += 1 }
+    d.pending = mxmap.next_control(d.pending, actions)
+    d.expires = now + REPLY_TIMEOUT
+}
+
+priv fn discover(mut d: Mouse, now: f64) needs { Mac } {
+    d.attempts += 1
+    d.expires = now + REPLY_TIMEOUT
+    if !send(d, 0, false) && d.attempts == DISCOVERY_LIMIT { d.failed = true }
+}
+
+priv fn begin(mut d: Mouse) needs { Mac } {
+    d = Mouse { device: d.device, model: d.model }
+    discover(mut d, now_seconds())
+}
+
+priv fn can_retry(d: Mouse) -> bool {
+    d.feature == 0 && !d.failed && !d.ready && d.attempts < DISCOVERY_LIMIT
+}
+
+// Read-only battery queries use a separate HID++ software ID (10).
+// Never prevent button mapping when a device lacks battery telemetry.
+priv fn battery_request(d: Mouse) needs { Mac } {
+    let packet: [u8; 20] = [0; 20]
+    packet[0] = 17
+    packet[1] = 255
+    packet[2] = d.battery
+    packet[3] = 10
+    if d.battery == 0 {
+        packet[4] = 16
+        packet[5] = if d.legacy { 0 } else { 4 }
+    } else if !d.legacy { packet[3] = 26 }
+    let _ = Mac.send(d.device, 1, 17, packet)
+}
+
+priv fn battery_reply(mut d: Mouse, b: [u8]) -> bool needs { Mac } {
+    if d.battery == 0 && b[2] == 0 && b[3] == 10 {
+        if b[4] == 0 && d.legacy { return false }
+        d.battery = b[4]
+        d.legacy = d.legacy || d.battery == 0
+        battery_request(d)
+    } else if d.battery != 0 && b[2] == d.battery && (b[3] == 0 || b[3] == 10 || b[3] == 26) {
+        if b[4] <= 100 && b[4] != d.charge {
+            d.charge = b[4]
+            return true
+        }
+    }
+    false
+}

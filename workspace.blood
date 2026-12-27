@@ -1,0 +1,4 @@
+Workspace {
+    members: ["core", "editor", "mapper", "compat"]
+    toolchain: "0.0.24"
+}

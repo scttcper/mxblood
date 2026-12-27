@@ -1,0 +1,142 @@
+namespace mxmap
+
+priv fn event(mut state: [i64], profile: [u8], kind: u8, a: u16, b: u16) -> u64 {
+    let packet: [u8; 20] = [0; 20]
+    packet[0] = 17
+    packet[1] = 255
+    packet[2] = 9
+    packet[3] = kind
+    packet[4] = (a >> 8).to_u8()
+    packet[5] = (a & 255).to_u8()
+    packet[6] = (b >> 8).to_u8()
+    packet[7] = (b & 255).to_u8()
+    input(9, packet, mut state, profile)
+}
+
+test "the two side buttons fire once per press, even in a simultaneous report" {
+    let state: [i64; 8] = [0; 8]
+    let p = defaults()
+    assert event(mut state, p, 0, 83, 86) == 258
+    assert event(mut state, p, 0, 83, 86) == 0
+    assert event(mut state, p, 0, 0, 0) == 0
+    p[1] = 7
+    assert event(mut state, p, 0, 86, 0) == 7
+    p[2] = 15
+    p[3] = 12
+    assert event(mut state, p, 0, 82, 196) == 15 * 256 + 12
+}
+
+test "a short movement remains a click and each of four swipes suppresses the release" {
+    let p = defaults()
+    let state: [i64; 8] = [0; 8]
+    assert event(mut state, p, 0, 195, 0) == 0
+    assert event(mut state, p, 16, 3, 65530) == 0
+    assert event(mut state, p, 0, 0, 0) == 3
+    // Deltas are big-endian signed 16-bit integers. 65512 represents -24.
+    let deltas: [(u16, u16, u64); 4] = [(0, 65512, 3), (1, 24, 4), (65512, 9, 5), (24, 0, 6)]
+    for (dx, dy, action) in deltas {
+        assert event(mut state, p, 0, 195, 0) == 0
+        assert event(mut state, p, 16, dx, dy) == 0
+        assert event(mut state, p, 16, dx, dy) == action
+        assert event(mut state, p, 16, 100, 0) == 0
+        assert event(mut state, p, 0, 0, 0) == 0
+    }
+}
+
+test "only passthrough changes on the first four slots need a new handshake" {
+    let old = defaults()
+    let next = defaults()
+    assert same_diversion(old, next)
+    next[0] = 7
+    for i in 4..9 { next[i] = 0 }
+    assert same_diversion(old, next)
+    assert same_diversion(next, old)
+    for i in 0..4 {
+        let changed = defaults()
+        changed[i] = if old[i] == 0 { 7 } else { 0 }
+        assert !same_diversion(old, changed)
+        assert !same_diversion(changed, old)
+    }
+    assert !same_diversion(old, next[0..8])
+}
+
+test "a reload keeps held buttons and cancels a held thumb until its next press" {
+    let state: [i64; 8] = [0; 8]
+    let old = defaults()
+    let next = defaults()
+    next[0] = 7
+    next[4] = 8
+    update_gesture(mut state, old, next)
+    assert state == [0; 8]
+    assert event(mut state, old, 0, 83, 195) == 1
+    update_gesture(mut state, old, next)
+    assert event(mut state, next, 16, 0, 100) == 0
+    // The rear button stays held while the thumb is released.
+    assert event(mut state, next, 0, 83, 0) == 0
+    assert event(mut state, next, 0, 195, 0) == 0
+    assert event(mut state, next, 0, 0, 0) == 8
+    assert event(mut state, next, 0, 83, 0) == 7
+}
+
+test "editing a side button preserves an unrelated thumb gesture" {
+    let state: [i64; 8] = [0; 8]
+    let old = defaults()
+    let next = defaults()
+    next[0] = 7
+    assert event(mut state, old, 0, 195, 0) == 0
+    assert event(mut state, old, 16, 28, 0) == 0
+    update_gesture(mut state, old, next)
+    assert event(mut state, next, 16, 20, 0) == 6
+    assert event(mut state, next, 0, 0, 0) == 0
+}
+
+test "temporary diversion never writes persistent mappings" {
+    let packet: [u8; 20] = [0; 20]
+    assert request(0, 0, false, mut packet)
+    assert packet[0] == 17 && packet[1] == 255 && packet[3] == 9 && packet[4] == 27 && packet[5] == 4
+    for i in 0..5 {
+        let slot = i.to_u8()
+        assert request(9, slot, true, mut packet)
+        assert packet[3] == 57 && control_id(packet[4], packet[5]) == CONTROL_IDS[i]
+        assert packet[6] == (if slot == 4 { 51 } else { 3 })
+        assert request(9, slot, false, mut packet)
+        assert packet[6] == (if slot == 4 { 34 } else { 2 })
+    }
+    assert !request(9, 4, false, mut packet[0..7])
+    assert !request(9, 5, true, mut packet)
+    assert request(9, 4, true, mut packet)
+    packet[4] = 1
+    assert control_id(packet[4], packet[5]) == 0x01c3
+    assert reply(9, 4, packet) == 0 && reply(9, 255, packet) == 0
+}
+
+test "unrelated, malformed and truncated reports never produce actions" {
+    let state: [i64; 8] = [0; 8]
+    let p = defaults()
+    let packet: [u8; 20] = [0; 20]
+    packet[0] = 17
+    packet[2] = 9
+    packet[5] = 195
+    for i in 0..20 { assert input(9, packet[0..i], mut state, p) == 0 }
+    assert input(8, packet, mut state, p) == 0
+    assert input(9, packet, mut state, p[0..8]) == 0
+    assert input(9, packet, mut state[0..7], p) == 0
+    packet[0] = 16
+    assert input(9, packet, mut state, p) == 0
+    assert state == [0; 8]
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn replay(count: u64) -> u64 {
+    let state: [i64; 8] = [0; 8]
+    let p = defaults()
+    let clicks: u64 = 0
+    for i in 0..count {
+        clicks += event(mut state, p, 0, if i % 2 == 0 { 0 } else { 83 }, 0)
+    }
+    clicks
+}
+
+test "two million synthetic button reports require no heap allocations or buffer copies" {
+    assert replay(2_000_000) == 1_000_000
+}

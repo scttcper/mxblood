@@ -1,0 +1,165 @@
+namespace editor
+
+priv fn ink() -> ui.Color { ui.Color.srgb(27, 28, 32, 1.0) }
+priv fn muted() -> ui.Color { ui.Color.srgb(102, 106, 117, 1.0) }
+priv fn line() -> ui.Color { ui.Color.srgb(218, 220, 226, 1.0) }
+priv fn surface() -> ui.Color { ui.Color.srgb(255, 255, 255, 1.0) }
+priv const BACKDROP: [u8; 3] = [245, 245, 247]
+priv fn backdrop() -> ui.Color { ui.Color.srgb(BACKDROP[0], BACKDROP[1], BACKDROP[2], 1.0) }
+priv fn blue() -> ui.Color { ui.Color.srgb(43, 98, 225, 1.0) }
+priv fn highlight() -> ui.Color { ui.Color.srgb(230, 239, 255, 1.0) }
+priv fn green() -> ui.Color { ui.Color.srgb(33, 163, 98, 1.0) }
+priv fn warn() -> ui.Color { ui.Color.srgb(183, 77, 30, 1.0) }
+priv fn fixed(n: f32) -> ui.Sizing { .Fixed(n) }
+
+priv fn text(mut v: ui.View<Msg>, key: str, value: str, pt: f32, face: u8, color: ui.Color) {
+    let font = ui.Font { size_pt: pt, face, explicit_face: true }
+    v.text(key, value, v.style(ui.Style { color: .Some(color), font }))
+}
+
+priv fn symbol(mut v: ui.View<Msg>, key: str, name: str, size: f32, color: ui.Color) {
+    v.system_symbol(key, name, size + 4.0, size, 1, .Color(color))
+}
+
+priv fn fill(mut v: ui.View<Msg>, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(color) })
+}
+
+priv fn rule(mut v: ui.View<Msg>, key: str) {
+    v.rect(key, ui.Box { h: fixed(1.0), style: fill(mut v, line()) })
+}
+
+priv fn dot(mut v: ui.View<Msg>, color: ui.Color) {
+    v.rect("dot", ui.Box { w: fixed(8.0), h: fixed(8.0), style: v.style(ui.Style { radius: 4.0, bg: .Some(color) }) })
+}
+
+priv fn panel(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(surface())
+        border: .Some(ui.Color.srgb(231, 232, 236, 1.0))
+        border_w: 1.0
+        radius: 14.0
+        shadow_alpha: 0.055
+        shadow_blur: 6.0
+        shadow_dy: 2.0
+    })
+}
+
+priv fn selection(selected: bool) -> u8 {
+    if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+}
+
+priv fn button(mut v: ui.View<Msg>, key: str, icon: str, label: str, primary: bool, msg: Msg) {
+    let fg = if primary { surface() } else { ink() }
+    let skin = v.style(ui.Style {
+        bg: .Some(if primary { blue() } else { surface() })
+        hover_bg: .Some(if primary { ui.Color.srgb(35, 81, 194, 1.0) } else { backdrop() })
+        pressed_bg: .Some(if primary { ui.Color.srgb(25, 68, 172, 1.0) } else { line() })
+        radius: 8.0
+        border_w: if primary { 0.0 } else { 1.0 }
+        border: .Some(line())
+    })
+    v.row(key, ui.Box { w: .Hug, h: fixed(35.0), gap: 7.0, pad: ui.Insets.xy(13.0, 0.0), align: .Center, style: skin }) { mut v =>
+        if !icon.is_empty() { symbol(mut v, "symbol", icon, 14.0, fg) }
+        text(mut v, "label", label, 14.0, ui.FACE_MEDIUM, fg)
+    }
+    v.on_click(msg)
+    v.describe(0, label)
+}
+
+// Keep the title, subtitle and divider on the same baselines on every page.
+// Navigation is a trailing action so it never shifts the heading.
+priv const HEADER_HEIGHT: f32 = 78.0
+
+priv fn header() -> ui.Box {
+    ui.Box { h: fixed(HEADER_HEIGHT), pad: ui.Insets.xy(24.0, 0.0), align: .Center, gap: 12.0 }
+}
+
+@inline
+priv fn heading(mut v: ui.View<Msg>, title: str, secondary: |mut ui.View<Msg>| -> ()) {
+    v.col("heading", ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+        text(mut v, "title", title, 22.0, ui.FACE_BOLD, ink())
+        v.describe_heading()
+        // Keep the same line height when the battery appears or disappears.
+        v.row("subtitle", ui.Box { w: .Hug, h: fixed(16.0), gap: 12.0, align: .Center }) { mut v =>
+            secondary(mut v)
+        }
+    }
+}
+
+priv fn page_title(mut v: ui.View<Msg>, title: str, subtitle: str) {
+    heading(mut v, title) { mut v =>
+        text(mut v, "label", subtitle, 13.0, ui.FACE_REGULAR, muted())
+    }
+}
+
+priv fn done(mut v: ui.View<Msg>, msg: Msg) {
+    button(mut v, "done", "", "Done", true, msg)
+}
+
+// Make exceptions actionable. A configured mouse needs no persistent status bar.
+priv fn show_notice(s: State) -> bool {
+    if !s.error.is_empty() { return true }
+    if s.page == .Settings || s.page == .Guide || s.page == .Add { return false }
+    s.library_unavailable || !s.active || needs_setup(s) || s.pending.is_some()
+}
+
+priv fn notice(s: State, mut v: ui.View<Msg>) {
+    rule(mut v, "notice-line")
+    v.row("notice", ui.Box {
+        h: fixed(45.0), align: .Center, pad: ui.Insets { left: 24.0, right: 14.0 }, gap: 9.0, style: fill(mut v, surface())
+    }) { mut v =>
+        let failed = mxmap.failed(s.report)
+        let unavailable = s.library_unavailable
+        let issue = unavailable || !s.error.is_empty() || failed
+        let pause = !s.active && !needs_setup(s)
+        let icon = if issue { "exclamationmark.circle" } else if pause { "pause.circle" } else { "info.circle" }
+        symbol(mut v, "icon", icon, 15.0, if issue { warn() } else { muted() })
+        let title = if !s.error.is_empty() { s.error.clone() }
+            else if unavailable { "Couldn’t read your profiles. Editing is paused until they can be loaded." }
+            else if s.pending is .Some(change) { change_note(change) }
+            else if failed { "Couldn’t connect to your mouse." }
+            else if pause { "Custom buttons and gestures are paused." }
+            else { "Finish setup to use your buttons and gestures." }
+        text(mut v, "status", title, 13.0, ui.FACE_MEDIUM, ink())
+        v.space()
+        if unavailable { quiet_link(mut v, "reload", "Reload Profiles", .ReloadProfiles) }
+        else if !s.error.is_empty() { quiet_link(mut v, "dismiss", "Dismiss", .Dismiss) }
+        else if s.pending.is_none() {
+            if pause { quiet_link(mut v, "resume", "Resume", .Shortcuts(.Enable)) }
+            else { quiet_link(mut v, "guide", if failed { "Review Setup" } else { "Set Up…" }, .Guide) }
+        }
+    }
+}
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    // vp() lets Blood relayout the existing tree while AppKit tracks a
+    // dragged edge. The editor refreshes point-based geometry after polling.
+    let size = v.vp()
+    let h = size.h - s.title_inset - (if show_notice(s) { 46.0 } else { 0.0 })
+    v.key(.Escape, ui.Mods {}, .Back)
+    v.key(.Char(44), ui.Mods { cmd: true }, .Settings)
+    v.key(.Char(91), ui.Mods { cmd: true }, .Back)
+    if s.page == .Setup {
+        v.key(.Char(112), ui.Mods { cmd: true }, .Profiles(s.model))
+        v.key(.Char(122), ui.Mods { cmd: true }, .Undo)
+        if target(s.slot) == 4 && !s.picker && !single(actions(s)) {
+            v.key(.Up, ui.Mods {}, .Select(5))
+            v.key(.Down, ui.Mods {}, .Select(6))
+            v.key(.Left, ui.Mods {}, .Select(7))
+            v.key(.Right, ui.Mods {}, .Select(8))
+        }
+    }
+    v.key(.Char(114), ui.Mods { cmd: true }, .Refresh)
+    v.col("root", ui.Box { h: .Fill, style: fill(mut v, backdrop()) }) { mut v =>
+        if s.title_inset > 0.0 { v.spacer("chrome", .Fill, fixed(s.title_inset)) }
+        match s.page {
+            .Devices => devices(s, mut v)
+            .Setup => setup(s, mut v, size.w, h)
+            .Settings => preferences(s, mut v)
+            .Add => add(s, mut v)
+            .Guide => guide(s, mut v, size.w, h)
+        }
+        if show_notice(s) { notice(s, mut v) }
+    }
+}

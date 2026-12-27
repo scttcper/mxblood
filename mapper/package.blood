@@ -1,0 +1,17 @@
+Package {
+    name: "mapper"
+    entry: "mapper.main"
+    deps: [Dep { name: "mxmap" }]
+    ffi: Ffi {
+        symbols: [
+            "CF*", "kCF*", "IOHID*", "CG*", "mx_*",
+            "dispatch_*", "_dispatch_*", "notify_*", "signal",
+            "calloc", "free", "fopen", "fileno", "fclose", "flock", "usleep", "pwrite", "ftruncate", "getenv", "chdir",
+            "objc_autoreleasePoolPush", "objc_autoreleasePoolPop"
+        ]
+        macos: Link {
+            frameworks: ["CoreFoundation", "CoreGraphics", "IOKit"]
+            libs: ["objc"]
+        }
+    }
+}

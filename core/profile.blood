@@ -1,0 +1,78 @@
+namespace mxmap
+
+// Slots are rear, front, wheel, mode, thumb click, up, down, left and right.
+// Zero leaves the first four buttons to firmware and disables a gesture.
+pub fn defaults() -> [u8; 9] { [1, 2, 0, 0, 3, 3, 4, 5, 6] }
+
+// Absence restores defaults. A damaged file must stay distinguishable from
+// an intentional reset during migration or a live reload.
+pub fn read_legacy(path: str) -> [u8; 9] needs { std.sys.Fs } fails { std.Malformed } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, 9) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return defaults()
+        std.sys.IoError { .. } => fail std.Malformed { at: 0 }
+    }
+    if !valid(bytes.view_of()) { fail std.Malformed { at: 0 } }
+    let result: [u8; 9] = [0; 9]
+    for i in 0..9 { result[i] = bytes.view_of()[i] }
+    result
+}
+
+test "legacy shortcuts must be exactly one valid nine-byte record" {
+    provide { std.sys.MemFs } {
+        assert read_legacy("profile")? == defaults()
+        std.sys.Fs.write("profile", [7, 8, 0, 0, 1, 1, 1, 1, 16])?
+        assert read_legacy("profile")? == [7, 8, 0, 0, 1, 1, 1, 1, 16]
+        for n in [0u64, 8, 10] {
+            std.sys.Fs.write("profile", Vec.filled<u8>(n, 1))?
+            let bad = try read_legacy("profile")
+            assert bad.is_err()
+        }
+    }
+}
+
+pub fn settings_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { return "" }
+    "$home/Library/Application Support/MXMap"
+}
+
+pub fn action_name(id: u8) -> str {
+    match id {
+        1 => "Back"
+        2 => "Forward"
+        3 => "Mission Control"
+        4 => "App Exposé"
+        5 => "Previous desktop"
+        6 => "Next desktop"
+        7 => "Copy"
+        8 => "Paste"
+        9 => "Close window"
+        10 => "New tab"
+        11 => "Switch app"
+        12 => "Undo"
+        13 => "Spotlight"
+        14 => "Previous tab"
+        15 => "Next tab"
+        16 => "Middle click"
+        _ => "No action"
+    }
+}
+
+pub fn assignment(slot: u64, id: u8) -> str {
+    if slot == 9 { return "Horizontal scroll" }
+    if id != 0 { return action_name(id) }
+    match slot {
+        0 => "Mouse default"
+        1 => "Mouse default"
+        2 => "Middle click"
+        3 => "Scroll mode"
+        _ => "No action"
+    }
+}
+
+test "defaults and all assignable shortcut names are defined" {
+    assert defaults() == [1, 2, 0, 0, 3, 3, 4, 5, 6]
+    for i in 1..17 {
+        assert action_name(i.to_u8()) != "No action"
+    }
+}

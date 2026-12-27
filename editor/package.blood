@@ -1,0 +1,32 @@
+Package {
+    name: "editor"
+    entry: "editor.main"
+    ffi: Ffi {
+        symbols: [
+            "SMAppService", "loginItemServiceWithIdentifier:", "status", "registerAndReturnError:", "unregisterAndReturnError:", "openSystemSettingsLoginItems",
+            "NSString", "stringWithUTF8String:", "UTF8String", "NSBundle", "mainBundle", "bundlePath", "objectForInfoDictionaryKey:", "objc_autoreleasePool*",
+            "NSProcessInfo", "processInfo", "isOperatingSystemAtLeastVersion:",
+            "NSPasteboard", "generalPasteboard", "clearContents", "setString:forType:",
+            "pasteboardWithUniqueName", "stringForType:", "releaseGlobally",
+            "NSApplication", "sharedApplication", "windows", "count", "objectAtIndex:", "title",
+            "NSColor", "colorWithSRGBRed:green:blue:alpha:", "CGColor", "setBackgroundColor:", "backgroundColor", "subviews", "layer", "isOpaque", "CGColorEqualToColor",
+            "mainMenu", "itemAtIndex:", "submenu", "NSMenuItem", "separatorItem", "insertItem:atIndex:",
+            "insertItemWithTitle:action:keyEquivalent:atIndex:", "setTarget:", "setTag:", "tag",
+            "NSMenu", "new", "release", "keyWindow", "contentView", "isFlipped", "bounds", "numberOfItems",
+            "popUpMenuPositioningItem:atLocation:inView:", "setState:", "setSubtitle:", "subtitle", "state", "performActionForItemAtIndex:",
+            "NSAlert", "setMessageText:", "setInformativeText:", "addButtonWithTitle:", "setHasDestructiveAction:",
+            "setAccessoryView:", "window", "setInitialFirstResponder:", "runModal",
+            "NSTextField", "textFieldWithString:", "setFrameSize:", "setPlaceholderString:", "stringValue",
+            "NSMutableArray", "array", "removeAllObjects", "sel_registerName",
+            "styleMask", "setStyleMask:", "setTitleVisibility:", "setTitlebarAppearsTransparent:", "setContentSize:",
+            "notify_*", "fopen", "fileno", "fclose", "flock"
+        ]
+        macos: Link { frameworks: ["ServiceManagement", "Foundation", "AppKit"] }
+    }
+    deps: [
+        Dep { name: "image", source: .Blood }
+        Dep { name: "mxmap" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

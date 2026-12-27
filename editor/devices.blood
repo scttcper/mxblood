@@ -1,0 +1,147 @@
+namespace editor
+
+priv fn layout_choice(mut v: ui.View<Msg>, list: bool) {
+    v.row("view", ui.Box { w: .Hug, gap: 2.0, pad: ui.Insets.all(3.0), style: v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(232, 233, 237, 1.0)), radius: 8.0
+    }) }) { mut v =>
+        for i in 0..2 {
+            let selected = list == (i == 1)
+            let style = v.style(ui.Style {
+                bg: if selected { .Some(surface()) } else { .None }
+                hover_bg: .Some(surface()), radius: 6.0
+                shadow_blur: 2.0, shadow_alpha: if selected { 0.1 } else { 0.0 }
+            })
+            v.row_ix(i, ui.Box { w: fixed(34.0), h: fixed(28.0), justify: .Center, align: .Center, style }) { mut v =>
+                symbol(mut v, "icon", if i == 0 { "square.grid.2x2" } else { "list.bullet" }, 15.0, if selected { blue() } else { muted() })
+            }
+            v.on_click(.Layout(i == 1))
+            v.describe(selection(selected), if i == 0 { "Grid view" } else { "List view" })
+        }
+    }
+}
+
+priv fn charge(s: State, mut v: ui.View<Msg>, model: u8) {
+    let value = bits(s, model) & 127
+    if value == 0 || value > 100 { return }
+    v.row("battery", ui.Box { w: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+        text(mut v, "percent", "$value%", 13.0, ui.FACE_MEDIUM, muted())
+        let battery = if value >= 88 { "battery.100" } else if value >= 63 { "battery.75" } else if value >= 38 { "battery.50" } else { "battery.25" }
+        symbol(mut v, "battery-icon", battery, 21.0, if value < 15 { warn() } else { muted() })
+    }
+}
+
+priv fn connection(mut v: ui.View<Msg>, active: bool) {
+    v.row("connection", ui.Box { w: .Hug, align: .Center, gap: 7.0 }) { mut v =>
+        dot(mut v, if active { green() } else { ui.Color.srgb(182, 185, 193, 1.0) })
+        text(mut v, "state", if active { "Connected" } else { "Offline" }, 13.0, ui.FACE_MEDIUM, muted())
+    }
+}
+
+priv fn mouse_image(s: State, mut v: ui.View<Msg>, model: u8, side: bool, height: f32, dim: bool) {
+    let image_id = s.art[art_index(s, model, side)]
+    let width = height * (if side { 636.0 } else { 691.0 }) / 1024.0
+    if image_id.is_none() {
+        symbol(mut v, "fallback", "computermouse", 80.0, muted())
+    } else {
+        v.image_styled("photo", ui.Size { w: width, h: height }, image_id, v.style(ui.Style { opacity: if dim { 0.86 } else { 1.0 } }))
+    }
+}
+
+priv const CARD_WIDTH: f32 = 400.0
+priv const CARD_HEIGHT: f32 = 328.0
+priv const CARD_GAP: f32 = 18.0
+
+// Navigation and profile selection are separate buttons. Opening the profile
+// menu never sends a second click through to the mouse details.
+priv fn open_mouse(mut v: ui.View<Msg>, model: u8, active: bool) {
+    let title = mxmap.name(model)
+    v.on_click(.Configure(model))
+    v.describe(0, if active { "$title, connected. Customize buttons" } else { "$title, offline. Customize buttons" })
+}
+
+priv fn card(s: State, mut v: ui.View<Msg>, model: u8) {
+    let active = connected(s, model)
+    let title = mxmap.name(model)
+    let style = panel(mut v)
+    let link = v.style(ui.Style {
+        hover_bg: .Some(ui.Color.srgb(246, 249, 255, 1.0)), pressed_bg: .Some(highlight()), radius: 13.0
+    })
+    if s.list {
+        v.row("$model", ui.Box { max_w: 886.0, h: fixed(96.0), align: .Center, style }) { mut v =>
+            v.row("open", ui.Box { h: .Fill, gap: 20.0, align: .Center, pad: ui.Insets.xy(22.0, 0.0), style: link }) { mut v =>
+                mouse_image(s, mut v, model, false, 68.0, !active)
+                v.col("name", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                    text(mut v, "title", title, 17.0, ui.FACE_SEMIBOLD, ink())
+                    v.row("info", ui.Box { w: .Hug, h: fixed(21.0), gap: 12.0, align: .Center }) { mut v =>
+                        connection(mut v, active)
+                        charge(s, mut v, model)
+                    }
+                }
+                v.space()
+                symbol(mut v, "next", "chevron.right", 13.0, muted())
+            }
+            open_mouse(mut v, model, active)
+            v.rect("line", ui.Box { w: fixed(1.0), h: fixed(48.0), style: fill(mut v, line()) })
+            profile_row(s, mut v, model)
+        }
+    } else {
+        v.col("$model", ui.Box { max_w: CARD_WIDTH, h: fixed(CARD_HEIGHT), style }) { mut v =>
+            v.col("open", ui.Box { h: .Fill, pad: ui.Insets { top: 17.0, left: 19.0, right: 19.0, bottom: 13.0 }, style: link }) { mut v =>
+                v.stack("hero", ui.Box { h: .Fill }) { mut v =>
+                    v.col("image", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        mouse_image(s, mut v, model, false, 194.0, !active)
+                    }
+                    v.row("info", ui.Box { h: fixed(24.0), align: .Center }) { mut v =>
+                        connection(mut v, active)
+                        v.space()
+                        charge(s, mut v, model)
+                    }
+                }
+                v.row("title", ui.Box { h: fixed(28.0), align: .Center }) { mut v =>
+                    text(mut v, "name", title, 17.0, ui.FACE_SEMIBOLD, ink())
+                    v.space()
+                    symbol(mut v, "next", "chevron.right", 14.0, muted())
+                }
+            }
+            open_mouse(mut v, model, active)
+            rule(mut v, "line")
+            profile_row(s, mut v, model)
+        }
+    }
+}
+
+priv fn cards(s: State, mut v: ui.View<Msg>) {
+    for model in mxmap.MODELS {
+        if known(s, model) { card(s, mut v, model) }
+    }
+}
+
+priv fn devices(s: State, mut v: ui.View<Msg>) {
+    let total: u64 = 0
+    for model in mxmap.MODELS { if known(s, model) { total += 1 } }
+    let count = if total == 0 { "No devices" } else if total == 1 { "1 device" } else { "$total devices" }
+    v.row("header", header()) { mut v =>
+        page_title(mut v, "Devices", count)
+        v.space()
+        layout_choice(mut v, s.list)
+        button(mut v, "prefs", "gearshape", "Settings", false, .Settings)
+        button(mut v, "pair", "plus", "Add Device", total == 0, .Pair)
+    }
+    rule(mut v, "header-line")
+    v.col("content", ui.Box { h: .Fill, gap: 18.0, pad: ui.Insets.all(24.0), align: .Center }) { mut v =>
+        if s.list {
+            cards(s, mut v)
+        } else {
+            v.row("grid", ui.Box { gap: CARD_GAP, justify: .Center }) { mut v =>
+                cards(s, mut v)
+            }
+        }
+        if total == 0 {
+            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
+                symbol(mut v, "mouse", "computermouse", 44.0, blue())
+                text(mut v, "title", "Connect an MX Master 3 or 3S", 18.0, ui.FACE_SEMIBOLD, ink())
+                button(mut v, "reload", "arrow.clockwise", "Refresh devices", false, .Refresh)
+            }
+        }
+    }
+}

@@ -1,0 +1,174 @@
+namespace editor
+
+priv fn upload(mut sh: ui.Window, dir: str, name: str) -> ui.ImageId needs { std.sys.Fs, ui.WindowHost } {
+    let bytes = std.sys.Fs.read("$dir/$name.png") ?? []
+    let decoded = try image.png_decode(bytes, image.Caps.default(), .Libpng)
+    let .Ok(img) = move decoded else { return ui.ImageId.none() }
+    sh.upload_image(img.pixels, img.w.to_u64(), img.h.to_u64())
+}
+
+// Only the open editor owns textures. Upload the current view’s assets and
+// release obsolete textures when switching pages or selecting another model.
+priv fn needs_art(s: State, index: u64) -> bool {
+    match s.page {
+        .Devices => {
+            for model in mxmap.MODELS {
+                if known(s, model) && index == art_index(s, model, false) { return true }
+            }
+            false
+        }
+        .Setup => index == art_index(s, s.model, true)
+        .Add => index == art_index(s, 4, false)
+        .Guide => index == art_index(s, guide_model(s), false)
+        .Settings => false
+    }
+}
+
+// The slot mouse_image draws from. List rows only need thumbnails.
+priv fn art_index(s: State, model: u8, side: bool) -> u64 {
+    if s.page == .Devices && s.list && !side { return if model == 3 { 5 } else { 4 } }
+    let front: u64 = if model == 3 { 2 } else { 0 }
+    if side { front + 1 } else { front }
+}
+
+priv fn sync_art(mut sh: ui.Window, mut s: State) needs { std.sys.Fs, ui.WindowHost } {
+    let files = ["3s-front", "3s-side", "3-front", "3-side", "3s-thumb", "3-thumb"]
+    // Release first so a page change does not retain old art while decoding new art.
+    for i in 0..6 {
+        if !needs_art(s, i) && !s.art[i].is_none() {
+            sh.release_image(s.art[i])
+            s.art[i] = ui.ImageId.none()
+        }
+    }
+    for i in 0..6 {
+        if needs_art(s, i) && s.art[i].is_none() {
+            s.art[i] = upload(mut sh, "${s.app}/Contents/Resources", files[i])
+        }
+    }
+}
+
+// Route the track and paging keys through the same clipped scroll view as the wheel.
+// This is an input to the editor scene only. It never enters the macOS event stream.
+priv fn sync_scroll(mut scene: ui.Scene<Msg>, mut s: State) {
+    if !s.picker {
+        s.offset = 0.0
+        s.scroll_to = .None
+        return
+    }
+    let area = action_area()
+    if s.scroll_to is .Some(to) && scene.rect_of(area) is .Some(r) {
+        let dy = to - scene.scroll_of(area)
+        scene.input_with(mut s, .Wheel { x: r.x + r.w * 0.5, y: r.y + 1.0, dy }, draw, on)
+        s.scroll_to = .None
+    }
+    let offset = scene.scroll_of(area)
+    if offset != s.offset {
+        s.offset = offset
+        scene.invalidate()
+    }
+}
+
+priv fn start() -> u8 needs { System, Session, ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let pool = System.pool()
+    defer System.drain(pool)
+    let app = bundle_path()
+    let args = std.os.args()
+    let offscreen = args.contains("--headless-render") || args.contains("--headless-daemon")
+    let temporary = !offscreen && temporary_copy(app, std.sys.Env.var("HOME") ?? "")
+    if args.len() == 1 && (args[0] == "--login-status" || args[0] == "--login-on" || args[0] == "--login-off") {
+        if temporary && args[0] == "--login-on" {
+            std.sys.Stdio.eprintln("Move MXBlood to Applications before enabling login.")
+            return 1
+        }
+        let value = if args[0] == "--login-status" { System.status(login_item()) } else { set_login(args[0] == "--login-on") }
+        std.sys.Stdio.eprintln("Login item: $value")
+        if args[0] == "--login-off" && value != 2 { return if value == 0 { 0 } else { 1 } }
+        return if value == 1 { 0 } else if value == 2 { 2 } else { 1 }
+    }
+    // Never tie shortcut access or onboarding state to a disk image.
+    if temporary { show_install_hint(); return 0 }
+    let w: f32 = if args.contains("--compact") { 970.0 } else { 1100.0 }
+    let h: f32 = if args.contains("--compact") { 620.0 } else { 650.0 }
+    let product = app_info(c"CFBundleDisplayName", "MXBlood")
+    let version = app_info(c"CFBundleShortVersionString", "")
+    let sh = ui.Window.open(w, h, product, .Light, .Standard { start_hidden: !offscreen, min_w_pt: 970.0, min_h_pt: 620.0 })
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let inset: f32 = if offscreen || native_titlebar(w, h, product) { 0.0 } else { 34.0 }
+    if !offscreen { let _ = sh.set_min_size(970.0, 620.0 + inset) }
+    let menu = if offscreen { Object { raw: 0 } } else { install_menu() }
+    let s = State { app, product, version, title_inset: inset }
+    if offscreen {
+        preview(mut s, args)
+    } else {
+        let directory = mxmap.settings_path()
+        if directory.is_empty() { return 5 }
+        std.sys.Fs.make_dir_all(directory) catch { std.sys.IoError { .. } => return 5 }
+        s.list = (std.sys.Fs.read_text("$directory/view") ?? "") == "list"
+        s.directory = directory
+        s.modern_privacy = modern_privacy()
+        s.devices_token = observe(c"local.mxmap.devices")
+        read_library(mut s)
+        if scan() is .Some(found) { s.devices = found }
+        else { s.error = "Couldn’t refresh Bluetooth devices. Try again." }
+        read_session(mut s)
+        if needs_guide(s, std.sys.Fs.exists("${s.directory}/welcome") ?? false) {
+            s.onboarding = true
+            show_guide(mut s)
+        }
+    }
+    defer { if s.devices_token >= 0 { let _ = Session.cancel(s.devices_token) } }
+    let scene = ui.Scene.open<Msg>(256, w, h)
+    sync_art(mut sh, mut s)
+    if !offscreen { sh.set_visible(true) }
+    let events = Vec.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let text = ui.OutlineText {}
+    let last = std.perf.now_ns()
+    loop {
+        let frame = scene.step_host_with(s, mut sh, draw)
+        if !(frame is ui.engine.FrameKind.Idle) || sh.has_pending_submit() {
+            let _ = sh.present(mut scene, frame, scene.wants_frame())
+        }
+        let wait: u64 = if scene.wants_frame() { 16 } else if s.pending.is_some() { 120 } else { 450 }
+        let size = scene.vp()
+        let alive = sh.poll_inputs_with(wait, mut events.items.slice_mut(0, 32), mut scene, mut s, text, draw, on)
+        if !alive { break }
+        // Modal resizing reuses the layout. Recompute diagram pins, the
+        // picker scrollbar and guide proportions at the final size.
+        if scene.vp() != size && (s.page == .Setup || s.page == .Guide) { scene.invalidate() }
+        if offscreen {
+            // Preview input must never trigger login, permission or file changes.
+            s.queue.clear()
+            continue
+        }
+        read_menu(menu, mut s)
+        if !s.queue.is_empty() {
+            let pending = std.mem.take(mut s.queue)
+            for msg in pending {
+                let anchor: Option<ui.Rect> = if msg is .Profiles(model) { scene.rect_of(profile_control(s, model)) } else { .None }
+                update(mut s, msg, anchor)
+            }
+            sync_art(mut sh, mut s)
+            scene.invalidate()
+        }
+        sync_scroll(mut scene, mut s)
+        let now = std.perf.now_ns()
+        if (s.pending.is_some() && now - last >= 100_000_000) || now - last >= 800_000_000 {
+            last = now
+            let (active, devices, login, busy, report) = (s.active, s.device_status, s.login, s.pending.is_some(), s.report)
+            read_session(mut s)
+            if active != s.active || devices != s.device_status { sync_art(mut sh, mut s) }
+            if active != s.active || devices != s.device_status || busy != s.pending.is_some() || login != s.login || report != s.report { scene.invalidate() }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, System, Session, ui.WindowHost } { start() }
+}
+
+priv fn on(mut s: State, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    s.queue.push(move m)
+    move cmds
+}

@@ -1,0 +1,126 @@
+namespace mxmap
+
+// The order here belongs to the file format, never to HID attachment order.
+// Slot 0 is shared. Slots 1 and 2 are reserved for each model's private copy.
+// Named profiles start at 3 and can be selected on either mouse.
+// The low two bytes of the published device state are battery/connection
+// readings. The next bit tells a new editor the running helper reads MXP1.
+pub const PROFILE_SUPPORT: u64 = 65536
+pub const FIRST_NAMED: u64 = 3
+pub const PROFILE_LIMIT: u64 = 19
+pub const NAME_LIMIT: u64 = 45
+priv const HEADER: u64 = 8
+priv const RECORD: u64 = 64
+
+@derive(Copy, Eq)
+pub struct Profile {
+    actions: [u8; 9] = defaults()
+    gestures: [u8; 9] = defaults()
+    length: u8 = 0
+    label: [u8; 45] = [0; 45]
+}
+
+@derive(Eq)
+pub struct Profiles {
+    count: u8 = 3
+    private_used: u8 = 0
+    selected: [u8; 2] = [0, 0]
+    entries: [Profile; 19] = [Profile {}; 19]
+}
+
+pub fn active_id(p: Profiles, model: u8) -> u64 {
+    let .Some(index) = model_index(model) else { return 0 }
+    p.selected[index].to_u64()
+}
+
+pub fn private_id(model: u8) -> u64 {
+    let .Some(index) = model_index(model) else { return 0 }
+    index + 1
+}
+
+pub fn can_select(p: Profiles, model: u8, id: u64) -> bool {
+    let own = private_id(model)
+    // Existing model-only copies remain available. New profiles are named,
+    // so an uninitialized private slot must not appear as a saved profile.
+    let private_copy = id == own && (p.private_used & model_bit(model)) != 0
+    own != 0 && id < p.count.to_u64() && (id == 0 || private_copy || id >= FIRST_NAMED)
+}
+
+priv fn valid_selections(p: Profiles) -> bool {
+    if p.count.to_u64() < FIRST_NAMED || p.count.to_u64() > PROFILE_LIMIT || p.private_used > 3 { return false }
+    for model in MODELS {
+        let id = active_id(p, model)
+        if !can_select(p, model, id) { return false }
+    }
+    true
+}
+
+// One versioned snapshot keeps selections, shortcuts and suspended gesture
+// directions in sync. Names are UTF-8 data, never file names or paths.
+pub fn encode_profiles(p: Profiles) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(HEADER + RECORD * p.count.to_u64())
+    out.push_str("MXP1")
+    out.push_byte(p.count)
+    out.push_byte(p.private_used)
+    out.push_bytes(p.selected)
+    for i in 0..p.count.to_u64() {
+        let e = p.entries[i]
+        out.push_bytes(e.actions)
+        out.push_bytes(e.gestures)
+        out.push_byte(e.length)
+        out.push_bytes(e.label)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_profiles(bytes: [u8]) -> Option<Profiles> {
+    if bytes.len() < HEADER || bytes[0] != 77 || bytes[1] != 88 || bytes[2] != 80 || bytes[3] != 49 { return .None }
+    let p = Profiles { count: bytes[4], private_used: bytes[5], selected: [bytes[6], bytes[7]] }
+    if !valid_selections(p) || bytes.len() != HEADER + RECORD * p.count.to_u64() { return .None }
+    for i in 0..p.count.to_u64() {
+        let base = HEADER + i * RECORD
+        let actions = bytes[base..base + 9]
+        let gestures = bytes[base + 9..base + 18]
+        let n = bytes[base + 18].to_u64()
+        if !valid(actions) || !valid(gestures) || n > NAME_LIMIT || (n > 0) != (i >= FIRST_NAMED) { return .None }
+        let label = bytes[base + 19..base + 19 + n]
+        std.bytes.validate_utf8(label) catch { std.Malformed { .. } => return .None }
+        for j in 0..n {
+            if label[j] < 32 || label[j] == 127 { return .None }
+            p.entries[i].label[j] = label[j]
+        }
+        p.entries[i].length = n.to_u8()
+        for j in 0..9 {
+            p.entries[i].actions[j] = actions[j]
+            p.entries[i].gestures[j] = gestures[j]
+        }
+    }
+    .Some(move p)
+}
+
+// Absence is a legacy installation. An unreadable or damaged file must
+// never be mistaken for permission to overwrite the user's profiles.
+pub fn read_profiles(path: str) -> Option<Profiles> needs { std.sys.Fs } fails { std.Malformed } {
+    let data = std.sys.Fs.read_regular_bounded(path, HEADER + RECORD * PROFILE_LIMIT) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        std.sys.IoError { .. } => fail std.Malformed { at: 0 }
+    }
+    let .Some(p) = decode_profiles(data.view_of()) else { fail std.Malformed { at: 0 } }
+    .Some(move p)
+}
+
+// Only these 18 bytes survive in the login helper.
+pub fn resolved(p: Profiles) -> [[u8; 9]; 2] {
+    let out = [defaults(); 2]
+    for model in MODELS {
+        if model_index(model) is .Some(index) { out[index] = p.entries[active_id(p, model)].actions }
+    }
+    out
+}
+
+pub fn load_mappings(last: [[u8; 9]; 2] = [defaults(); 2]) -> [[u8; 9]; 2] needs { std.sys.Fs } {
+    let stored = read_profiles("profiles") catch { std.Malformed { .. } => return last }
+    if stored is .Some(p) { return resolved(p) }
+    let shared = read_legacy("profile") catch { std.Malformed { .. } => return last }
+    [shared, shared]
+}

@@ -1,0 +1,95 @@
+namespace compat
+
+// Build small synthetic captures rather than embedding any user's hardware data.
+priv fn sample() -> Fixture {
+    let fixture = Fixture { schema_version: 1, name: "reprogrammable-controls", exchanges: [] }
+    fixture.exchanges.push(Exchange { request: "100200031b0400", response: "1102000309000500000000000000000000000000" })
+    fixture.exchanges.push(Exchange { request: "10020903000000", response: "1102090305000000000000000000000000000000" })
+    for i in 0..5 {
+        let q: [u8; 7] = [16, 2, 9, 19, i.to_u8(), 0, 0]
+        let r: [u8; 20] = [0; 20]
+        r[0] = 17
+        r[1] = 2
+        r[2] = 9
+        r[3] = 19
+        r[4] = (mxmap.CONTROL_IDS[i] >> 8).to_u8()
+        r[5] = (mxmap.CONTROL_IDS[i] & 255).to_u8()
+        r[8] = 32
+        if i == 4 { r[12] = 1 }
+        fixture.exchanges.push(Exchange { request: std.enc.hex_str(q), response: std.enc.hex_str(r) })
+    }
+    fixture
+}
+
+test "a full control table can use short requests and long responses" {
+    let fixture = sample()
+    let data = std.json.encode(fixture)
+    let parsed = std.json.decode<Fixture>(data)?
+    let report = inspect(parsed).get()?
+    assert report.device == 2 && report.controls == [.Ready; 5]
+}
+
+test "missing, fixed and motionless controls are distinct" {
+    let f = sample()
+    f.exchanges[2].response = "1102091301530000200000000100000000000000"
+    f.exchanges[3].response = "1102091300560000400000000100000000000000"
+    f.exchanges[6].response = "1102091300c30000200000000200000000000000"
+    let report = inspect(f).get()?
+    assert report.controls == [.Missing, .Fixed, .Ready, .Ready, .NoMotion]
+}
+
+test "truncated, malformed and unrelated replies cannot fill a slot" {
+    let f = sample()
+    for reply in [
+        "10020913005300", "11020913005300", "110209130053000020000000010000000000000g",
+        "1101091300530000200000000100000000000000", "1102081300530000200000000100000000000000",
+        "1102091200530000200000000100000000000000", "1102091300560000200000000100000000000000"
+    ] {
+        f.exchanges[2].response = reply.clone()
+        assert inspect(f).is_none()
+    }
+}
+
+test "an unknown feature or an incomplete or repeated row invalidates the table" {
+    let f = sample()
+    f.exchanges[6].request = "10020913030000"
+    assert inspect(f).is_none()
+    f.exchanges[6].request = "10020913050000"
+    assert inspect(f).is_none()
+    f.exchanges[6].request = "10020913040000"
+    f.exchanges[1].response = "1102090306000000000000000000000000000000"
+    assert inspect(f).is_none()
+    let unknown = sample()
+    unknown.exchanges[0].response = "1102000300000500000000000000000000000000"
+    assert inspect(unknown).is_none()
+}
+
+test "repeated root queries must agree on the device and feature" {
+    let f = sample()
+    f.exchanges.push(Exchange { request: "100200041b0400", response: "1102000409000500000000000000000000000000" })
+    assert inspect(f).is_some()
+    f.exchanges[7].response = "1102000408000500000000000000000000000000"
+    assert inspect(f).is_none()
+    f.exchanges[7] = Exchange { request: "100100041b0400", response: "1101000409000500000000000000000000000000" }
+    assert inspect(f).is_none()
+}
+
+test "repeated counts agree even after the last row" {
+    let f = sample()
+    f.exchanges.push(Exchange { request: "10020903000000", response: "1102090305000000000000000000000000000000" })
+    assert inspect(f).is_some()
+    f.exchanges[7].response = "1102090306000000000000000000000000000000"
+    assert inspect(f).is_none()
+}
+
+test "the table uses index order and preserves unrecognized 16-bit control IDs" {
+    let f = sample()
+    f.exchanges[2].request = "10020913040000"
+    f.exchanges[6].request = "10020913000000"
+    f.exchanges[6].response = "1102091301c30109200000000100000000000000"
+    let report = inspect(f).get()?
+    assert report.controls[4] == .Missing
+    let text = table(report)
+    assert text.contains("Target\n0\t0x01c3\t0x0109\t2001\ttrue\ttrue\tUnmapped\treceiver\n")
+    assert text.ends_with("4\t0x0053\t0x0000\t2000\ttrue\tfalse\tRear button\treceiver\n")
+}

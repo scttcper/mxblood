@@ -1,0 +1,162 @@
+namespace editor
+
+// Feed logical clicks to the private inbox of an offscreen Metal window.
+// They never enter the system event stream or interact with the live mapper.
+priv fn native_click(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut state: State, x: i32, y: i32) -> Option<Msg> needs { ui.WindowHost } {
+    let frame = scene.step_host_with(state, mut sh, draw)
+    let _ = sh.present(mut scene, frame, scene.wants_frame())
+    let events = Vec.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        if !sh.post_event(kind, 0, x * 16, y * 16) { return .None }
+    }
+    let open = sh.poll_inputs_with(0, mut events.items.slice_mut(0, 32), mut scene, mut state, ui.OutlineText {}, draw, on)
+    if !open || state.queue.len() != 1 { return .None }
+    let msg = state.queue[0]
+    state.queue.clear()
+    scene.invalidate()
+    .Some(msg)
+}
+
+@target(os: "macos")
+@tag("metal")
+test "a native offscreen window can edit, save, undo and return to Devices" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.SystemProcess, System, Session } {
+        let sh = ui.Window.open(1100.0, 690.0, "MXBlood test", .Light, .Headless {})
+        assert sh.is_open()
+        defer sh.close()
+        let scene = ui.Scene.open<Msg>(256, 1100.0, 690.0)
+        std.sys.Fs.make_dir_all("settings")?
+        let s = State { directory: "settings", devices: Inventory { known: 3, connected: 2 } }
+        let path: [(i32, i32, Msg); 6] = [
+            (300, 290, .Configure(4)), (873, 325, .Select(7)), (926, 517, .Picker),
+            (870, 278, .Assign(1)), (788, 39, .Undo), (1045, 39, .Devices)
+        ]
+        for (x, y, expected) in path {
+            let .Some(msg) = native_click(mut sh, mut scene, mut s, x, y) else {
+                assert false
+                return
+            }
+            assert msg == expected
+            update(mut s, msg)
+            if expected == .Assign(1) {
+                assert actions(s)[7] == 1
+                assert mxmap.resolved(mxmap.read_profiles("settings/profiles")? ?? mxmap.Profiles {})[1] == actions(s)
+            }
+        }
+        assert s.page == .Devices && actions(s) == mxmap.defaults()
+    }
+}
+
+// Never touch the user's clipboard or open System Settings in the tests.
+priv extern service PrivateBoard {
+    @objc("pasteboardWithUniqueName") fn unique(cls: Object) -> Object
+    @objc("stringForType:") fn get(board: Object, kind: Object) -> Option<Object>
+    @objc("releaseGlobally") fn dispose(board: Object)
+}
+
+@target(os: "macos")
+test "setup copies the exact installed app path and leaves the pasteboard alone for a missing helper" {
+    provide { System, PrivateBoard, std.sys.MemFs } {
+        let pool = System.pool()
+        defer System.drain(pool)
+        let board = PrivateBoard.unique(System.pasteboard_class())
+        defer PrivateBoard.dispose(board)
+        let s = State { app: "/Users/Test/My Apps/MXBlood.app" }
+        let expected = "/Users/Test/My Apps/MXBlood.app/Contents/Library/LoginItems/MXBlood Shortcuts.app"
+        std.sys.Fs.make_dir_all(expected)?
+        assert copy_helper_path(s, board)
+        let kind = ns("public.utf8-plain-text")
+        let .Some(value) = PrivateBoard.get(board, kind) else { assert false; return }
+        assert (System.utf8(value).to_str() ?? "") == expected
+        s.app = "/Applications/Missing.app"
+        assert !copy_helper_path(s, board)
+        let .Some(kept) = PrivateBoard.get(board, kind) else { assert false; return }
+        assert (System.utf8(kept).to_str() ?? "") == expected
+    }
+}
+
+// Check the frame that is visible *during* the drag, before the normal draw
+// loop runs again. A queued resize alone repaints only after AppKit returns.
+@target(os: "macos")
+@tag("metal")
+test "live resize fills the new window before the next editor frame" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(1100.0, 650.0, "Resize test", .Light, .Headless {})
+        assert sh.is_open()
+        defer sh.close()
+        let scene = ui.Scene.open<Msg>(256, 1100.0, 650.0)
+        let s = State { active: true, report: .Connected, devices: Inventory { known: 3, connected: 2 } }
+        let events = Vec.filled<ui.engine.HostEvent>(8, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+        let sizes: [(i32, i32); 3] = [(1340, 790), (970, 620), (1100, 650)]
+        for page in [Page.Devices, .Setup, .Settings, .Add, .Guide] {
+            s.page = page
+            scene.invalidate()
+            let frame = scene.step_host_with(s, mut sh, draw)
+            let _ = sh.present(mut scene, frame, scene.wants_frame())
+            for (width, height) in sizes {
+                assert sh.post_event(ui.engine.EV_RESIZE, 0, width * 16, height * 16)
+                let n = sh.poll_window(0, mut events.items.slice_mut(0, 8), mut scene, ui.OutlineText {})
+                for i in 0..n { assert events[i].kind != ui.engine.EV_RESIZE }
+                let root = scene.rect_of(ui.key("root")).get()?
+                assert root.w == width.to_f32() && root.h == height.to_f32()
+            }
+        }
+    }
+}
+
+priv extern service BackingTest {
+    fn equal(a: Object, b: Object) -> bool = "CGColorEqualToColor"
+}
+
+@target(os: "macos")
+@tag("metal")
+test "AppKit and the opaque resize backing match the editor canvas" {
+    provide { ui.WindowHost, System, BackingTest } {
+        let pool = System.pool()
+        defer System.drain(pool)
+        let title = "MXBlood backdrop test"
+        let sh = ui.Window.open(1100.0, 650.0, title, .Light, .Standard { start_hidden: true })
+        assert sh.is_open()
+        defer sh.close()
+        assert native_titlebar(1100.0, 650.0, title)
+        let windows = System.windows(System.shared(System.nsapp()))
+        let expected = System.cg_color(System.srgb(System.color_class(), 245.0 / 255.0, 245.0 / 255.0, 247.0 / 255.0, 1.0))
+        let found = false
+        for i in 0..System.count(windows) {
+            let win = System.at(windows, i)
+            if (System.utf8(System.title(win)).to_str() ?? "") != title { continue }
+            let color = System.background(win).get()?
+            assert BackingTest.equal(System.cg_color(color), expected)
+            let views = System.subviews(System.content(win))
+            for j in 0..System.count(views) {
+                let .Some(layer) = System.layer(System.at(views, j)) else { continue }
+                if System.opaque(layer) && System.background(layer) is .Some(bg) {
+                    assert BackingTest.equal(bg, expected)
+                    found = true
+                }
+            }
+        }
+        assert found
+    }
+}
+
+@target(os: "macos")
+@tag("metal")
+test "cold native text measurements keep long profile names on one line" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(970.0, 620.0, "Profile test", .Light, .Headless {})
+        assert sh.is_open()
+        defer sh.close()
+        let s = State {}
+        preview(mut s, ["--long-profile", "--list"])
+        let scene = ui.Scene.open<Msg>(256, 970.0, 620.0)
+        let _ = scene.step_host_with(s, mut sh, draw)
+        for model in mxmap.MODELS {
+            let control = profile_control(s, model)
+            let name = scene.rect_of(control.child("value")).get()?
+            let arrow = scene.rect_of(control.child("open")).get()?
+            assert name.w <= 155.0 && name.h < 20.0
+            assert (name.y + name.h * 0.5 - (arrow.y + arrow.h * 0.5)).abs() < 1.0
+        }
+    }
+}

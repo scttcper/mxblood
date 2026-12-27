@@ -1,0 +1,51 @@
+namespace mxmap
+
+// The editor and helper can be upgraded separately. Preserve the status file
+// format for older installations. Only the helper's file lock indicates life.
+@derive(Copy, Eq)
+pub enum Report {
+    Unknown, Stopped, Denied, HidFailed, DeviceFailed, Waiting, Connecting, Connected, TwoConnected
+}
+
+priv const REPORTS: [Report; 8] = [Report.Stopped, .Denied, .HidFailed, .DeviceFailed, .Waiting, .Connecting, .Connected, .TwoConnected]
+
+pub fn report_text(value: Report) -> str {
+    match value {
+        .Stopped => "Stopped"
+        .Denied => "Grant permission"
+        .HidFailed => "HID access failed"
+        .DeviceFailed => "Device setup failed"
+        .Waiting => "Waiting for Bluetooth mouse"
+        .Connecting => "Connecting…"
+        .Connected => "Mouse connected"
+        .TwoConnected => "Two mice connected"
+        .Unknown => ""
+    }
+}
+
+pub fn read_report(path: str) -> Report needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, 64) catch { std.sys.IoError { .. } => return .Unknown }
+    let text = bytes.to_str() ?? ""
+    for value in REPORTS {
+        if text == report_text(value) { return value }
+    }
+    .Unknown
+}
+
+pub fn failed(report: Report) -> bool { report == .HidFailed || report == .DeviceFailed }
+
+test "the status reader accepts existing helper replies and ignores damaged files" {
+    provide { std.sys.MemFs } {
+        assert read_report("session") == .Unknown
+        for value in REPORTS {
+            std.sys.write_text("session", report_text(value))?
+            assert read_report("session") == value
+        }
+        std.sys.write_text("session", "Grant")?
+        assert read_report("session") == .Unknown
+        std.sys.Fs.write("session", [255])?
+        assert read_report("session") == .Unknown
+        std.sys.Fs.write("session", Vec.filled<u8>(8192, 72))?
+        assert read_report("session") == .Unknown
+    }
+}

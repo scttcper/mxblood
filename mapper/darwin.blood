@@ -1,0 +1,142 @@
+namespace mapper
+
+// Opaque macOS references. Only Apple's APIs create non-null references.
+@repr(transparent) @derive(Copy, Eq)
+priv struct Ref { priv raw: u64 = 0 }
+@repr(C) @derive(Copy)
+priv struct Point { x: f64, y: f64 }
+
+priv extern service Mac {
+    fn release(obj: Ref) = "CFRelease"
+    fn pool() -> Ref = "objc_autoreleasePoolPush"
+    fn drain(pool: Ref) = "objc_autoreleasePoolPop"
+    fn text(a: Option<Ref>, bytes: std.ffi.CStr, encoding: u32) -> Ref = "CFStringCreateWithCString"
+    fn starts_with(obj: Ref, prefix: Ref) -> bool = "CFStringHasPrefix"
+    fn number(a: Option<Ref>, ty: i64, @ptr n: [i32]) -> Ref = "CFNumberCreate"
+    fn integer(obj: Ref, ty: i64, @ptr mut n: [i32]) -> bool = "CFNumberGetValue"
+    fn array(a: Option<Ref>, capacity: i64, callbacks: std.ffi.Ptr<u8>) -> Ref = "CFArrayCreateMutable"
+    fn append(array: Ref, obj: Ref) = "CFArrayAppendValue"
+    fn dict(a: Option<Ref>, capacity: i64, keys: std.ffi.Ptr<u8>, values: std.ffi.Ptr<u8>) -> Ref = "CFDictionaryCreateMutable"
+    fn put(d: Ref, key: Ref, value: Ref) = "CFDictionarySetValue"
+    @c_symbol("kCFTypeArrayCallBacks") fn array_callbacks() -> std.ffi.Ptr<u8>
+    @c_symbol("kCFTypeDictionaryKeyCallBacks") fn key_callbacks() -> std.ffi.Ptr<u8>
+    @c_symbol("kCFTypeDictionaryValueCallBacks") fn value_callbacks() -> std.ffi.Ptr<u8>
+    @c_symbol("kCFRunLoopDefaultMode") fn default_mode() -> std.ffi.Ptr<Ref>
+    fn loop_main() -> Ref = "CFRunLoopGetMain"
+    fn run_until_stopped() = "CFRunLoopRun"
+    fn run(mode: Ref, seconds: f64, one: bool) -> i32 = "CFRunLoopRunInMode"
+    fn wake(loop_ref: Ref) = "CFRunLoopStop"
+
+    fn manager(allocator: Option<Ref>, flags: u32) -> Ref = "IOHIDManagerCreate"
+    fn matching(manager: Ref, matches: Ref) = "IOHIDManagerSetDeviceMatchingMultiple"
+    fn schedule(manager: Ref, runloop: Ref, mode: Ref) = "IOHIDManagerScheduleWithRunLoop"
+    fn unschedule(manager: Ref, runloop: Ref, mode: Ref) = "IOHIDManagerUnscheduleFromRunLoop"
+    fn open(manager: Ref, flags: u32) -> i32 = "IOHIDManagerOpen"
+    fn close(manager: Ref, flags: u32) -> i32 = "IOHIDManagerClose"
+    fn property(device: Ref, key: Ref) -> Option<Ref> = "IOHIDDeviceGetProperty"
+    fn send(device: Ref, kind: u32, report_id: i64, data: [u8]) -> i32 = "IOHIDDeviceSetReport"
+
+    fn allowed() -> bool = "CGPreflightPostEventAccess"
+    fn request_access() -> bool = "CGRequestPostEventAccess"
+    fn event(source: Option<Ref>) -> Option<Ref> = "CGEventCreate"
+    fn location(event: Ref) -> Point = "CGEventGetLocation"
+    fn mouse(source: Option<Ref>, kind: u32, move at: Point, button: u32) -> Option<Ref> = "CGEventCreateMouseEvent"
+    fn keyboard(source: Option<Ref>, code: u16, down: bool) -> Option<Ref> = "CGEventCreateKeyboardEvent"
+    fn flags(event: Ref, flags: u64) = "CGEventSetFlags"
+    fn post(tap: u32, event: Ref) = "CGEventPost"
+
+    fn file(path: std.ffi.CStr, mode: std.ffi.CStr) -> Option<Ref> = "fopen"
+    fn fd(file: Ref) -> i32 = "fileno"
+    fn close_file(file: Ref) -> i32 = "fclose"
+    fn sleep_us(duration: u32) -> i32 = "usleep"
+    fn lock(fd: i32, op: i32) -> i32 = "flock"
+    fn write_at(fd: i32, text: [u8], offset: i64) -> i64 = "pwrite"
+    fn truncate(fd: i32, size: i64) -> i32 = "ftruncate"
+    fn getenv(name: std.ffi.CStr) -> Option<std.ffi.CStr> = "getenv"
+    fn chdir(path: std.ffi.CStr) -> i32 = "chdir"
+    fn token(name: std.ffi.CStr, @ptr mut value: [i32]) -> u32 = "notify_register_check"
+    fn publish(token: i32, state: u64) -> u32 = "notify_set_state"
+    fn cancel(token: i32) -> u32 = "notify_cancel"
+}
+
+priv fn cf(s: std.ffi.CStr) -> Ref needs { Mac } { Mac.text(.None, s, 0x08000100) }
+
+priv fn add_number(d: Ref, name: std.ffi.CStr, value: i32) needs { Mac } {
+    let key = cf(name)
+    let n = Mac.number(.None, 3, [value])
+    Mac.put(d, key, n)
+    Mac.release(n)
+    Mac.release(key)
+}
+
+priv fn match_mice(manager: Ref) needs { Mac } {
+    let matches = Mac.array(.None, 0, Mac.array_callbacks())
+    defer Mac.release(matches)
+    for product in mxmap.products() {
+        let item = Mac.dict(.None, 0, Mac.key_callbacks(), Mac.value_callbacks())
+        add_number(item, c"VendorID", mxmap.LOGITECH)
+        add_number(item, c"ProductID", product.pid)
+        Mac.append(matches, item)
+        Mac.release(item)
+    }
+    Mac.matching(manager, matches)
+}
+
+priv extern service Driver {
+    fn count(list: Ref) -> i64 = "CFArrayGetCount"
+    fn item(list: Ref, index: i64) -> Ref = "CFArrayGetValueAtIndex"
+    fn get(dict: Ref, key: Ref) -> Option<Ref> = "CFDictionaryGetValue"
+
+    // IOHIDManager delivers these callbacks serially on the main run loop.
+    fn context(count: u64, size: u64) -> Option<std.ffi.MutPtr<Agent>> = "calloc"
+    fn dispose(p: std.ffi.MutPtr<Agent>) = "free"
+    @c_symbol("mx_attached") fn attached() -> std.ffi.CFn<fn(std.ffi.MutPtr<Agent>, i32, Ref, Ref) -> ()>
+    @c_symbol("mx_removed") fn removed() -> std.ffi.CFn<fn(std.ffi.MutPtr<Agent>, i32, Ref, Ref) -> ()>
+    @c_symbol("mx_report") fn report() -> std.ffi.CFn<fn(std.ffi.MutPtr<Agent>, i32, Ref, u32, u32, std.ffi.Ptr<u8>, i64) -> ()>
+    fn on_attach(manager: Ref, cb: std.ffi.CFn<fn(std.ffi.MutPtr<Agent>, i32, Ref, Ref) -> ()>, p: std.ffi.MutPtr<Agent>) = "IOHIDManagerRegisterDeviceMatchingCallback"
+    fn on_remove(manager: Ref, cb: std.ffi.CFn<fn(std.ffi.MutPtr<Agent>, i32, Ref, Ref) -> ()>, p: std.ffi.MutPtr<Agent>) = "IOHIDManagerRegisterDeviceRemovalCallback"
+    fn on_report(manager: Ref, cb: std.ffi.CFn<fn(std.ffi.MutPtr<Agent>, i32, Ref, u32, u32, std.ffi.Ptr<u8>, i64) -> ()>, p: std.ffi.MutPtr<Agent>) = "IOHIDManagerRegisterInputReportCallback"
+
+    @c_symbol("_dispatch_main_q") fn queue() -> std.ffi.Ptr<u8>
+    @c_symbol("_dispatch_source_type_signal") fn signal_type() -> std.ffi.Ptr<u8>
+    @c_symbol("mx_stop") fn stop() -> std.ffi.CFn<fn(std.ffi.MutPtr<Agent>) -> ()>
+    @c_symbol("mx_reload") fn reload() -> std.ffi.CFn<fn(std.ffi.MutPtr<Agent>) -> ()>
+    fn signal(sig: i32, disposition: u64) -> u64 = "signal"
+    fn source(kind: std.ffi.Ptr<u8>, sig: u64, flags: u64, queue: std.ffi.Ptr<u8>) -> Ref = "dispatch_source_create"
+    fn set_context(src: Ref, context: std.ffi.MutPtr<Agent>) = "dispatch_set_context"
+    fn handler(src: Ref, cb: std.ffi.CFn<fn(std.ffi.MutPtr<Agent>) -> ()>) = "dispatch_source_set_event_handler_f"
+    fn resume(src: Ref) = "dispatch_resume"
+    fn cancel(src: Ref) = "dispatch_source_cancel"
+    fn release(src: Ref) = "dispatch_release"
+    fn notify(name: std.ffi.CStr, sig: i32, @ptr mut value: [i32]) -> u32 = "notify_register_signal"
+}
+
+priv fn value_of(number: Ref) -> i32 needs { Mac } {
+    let n: [i32; 1] = [0]
+    if Mac.integer(number, 3, mut n) { n[0] } else { 0 }
+}
+
+priv fn model_of(device: Ref) -> u8 needs { Mac, Driver } {
+    let transport = cf(c"Transport")
+    let bluetooth = cf(c"Bluetooth")
+    let product = cf(c"ProductID")
+    let usages = cf(c"DeviceUsagePairs")
+    let usage = cf(c"DeviceUsagePage")
+    defer Mac.release(transport)
+    defer Mac.release(bluetooth)
+    defer Mac.release(product)
+    defer Mac.release(usages)
+    defer Mac.release(usage)
+    let .Some(t) = Mac.property(device, transport) else { return 0 }
+    if !Mac.starts_with(t, bluetooth) { return 0 }
+    let .Some(pid) = Mac.property(device, product) else { return 0 }
+    let .Some(pairs) = Mac.property(device, usages) else { return 0 }
+    for i in 0..Driver.count(pairs) {
+        if Driver.get(Driver.item(pairs, i), usage) is .Some(page) {
+            if value_of(page) >= 0xff00 {
+                return mxmap.model_for_pid(value_of(pid))
+            }
+        }
+    }
+    0
+}

@@ -1,0 +1,177 @@
+namespace editor
+
+priv fn selected(s: State) -> u64 { mxmap.active_id(s.profiles, s.model) }
+
+priv fn current(s: State) -> mxmap.Profile { s.profiles.entries[selected(s)] }
+
+priv fn actions(s: State) -> [u8; 9] { current(s).actions }
+
+priv fn profile_shared(s: State, id: u64) -> bool {
+    let count: u64 = 0
+    for model in mxmap.MODELS {
+        if known(s, model) && mxmap.active_id(s.profiles, model) == id { count += 1 }
+    }
+    count > 1
+}
+
+priv fn profile_title(p: mxmap.Profiles, id: u64) -> str {
+    if id == 0 { return "Default" }
+    // Old model-only copies have no stored title. Only initialized slots
+    // are selectable, and each device can see just its own copy.
+    if id < mxmap.FIRST_NAMED { return "Device Profile" }
+    let e = p.entries[id]
+    std.text.from_utf8_slice(e.label[0..e.length.to_u64()]) ?? ""
+}
+
+// Use the same view of disk for opening and for the pre-save comparison.
+// An older editor can still change either legacy file before the first save.
+priv fn stored_library(dir: str) -> (mxmap.Profiles, bool) needs { std.sys.Fs } fails { std.Malformed } {
+    let stored = mxmap.read_profiles("$dir/profiles")?
+    if move stored is .Some(p) { return (move p, true) }
+    let legacy = mxmap.Profiles {}
+    legacy.entries[0].actions = mxmap.read_legacy("$dir/profile")?
+    legacy.entries[0].gestures = mxmap.read_legacy("$dir/gestures")?
+    (move legacy, false)
+}
+
+// A reload, a switch and an edit can all hide the selected swipe. Never let
+// the next click assign an action to a direction the inspector can't show.
+priv fn use_library(mut s: State, move profiles: mxmap.Profiles, persisted: bool) {
+    s.library_unavailable = false
+    s.profiles = move profiles
+    s.persisted = persisted
+    s.undo = .None
+    s.picker = false
+    s.offset = 0.0
+    s.scroll_to = .None
+    if single(actions(s)) && target(s.slot) == 4 { s.slot = 4 }
+}
+
+priv fn read_library(mut s: State) needs { std.sys.Fs } {
+    let (profiles, persisted) = stored_library(s.directory) catch {
+        std.Malformed { .. } => {
+            s.library_unavailable = true
+            s.error = "Couldn’t read your profiles. Your saved shortcuts are unchanged."
+            return
+        }
+    }
+    use_library(mut s, move profiles, persisted)
+}
+
+// Save one snapshot before changing the displayed profile or notifying the
+// helper. A stale or damaged library must never overwrite another edit.
+priv fn save_library(mut s: State, move next: mxmap.Profiles) -> bool needs { std.sys.Fs, Session } {
+    if s.library_unavailable { return false }
+    if s.active && s.devices_token >= 0 && (s.device_status & mxmap.PROFILE_SUPPORT) == 0 {
+        s.error = "Restart shortcuts in Settings to use profiles with the updated helper."
+        return false
+    }
+    let path = "${s.directory}/profiles"
+    let (disk, persisted) = stored_library(s.directory) catch {
+        std.Malformed { .. } => {
+            s.library_unavailable = true
+            s.error = "Couldn’t read your profiles. Nothing was overwritten."
+            return false
+        }
+    }
+    if persisted != s.persisted || disk != s.profiles {
+        s.library_unavailable = true
+        s.error = "Profiles changed in another window. Reload to see the latest shortcuts."
+        return false
+    }
+    let bytes = mxmap.encode_profiles(next)
+    if mxmap.decode_profiles(bytes.view_of()).is_none() {
+        s.error = "Couldn’t save this profile. Check its name and shortcuts."
+        return false
+    }
+    // Blood's write uses a unique sibling and an atomic, durable rename.
+    std.sys.Fs.write(path, bytes) catch {
+        std.sys.IoError { .. } => { s.error = "Couldn’t save your profiles."; return false }
+    }
+    let changed = mxmap.resolved(s.profiles) != mxmap.resolved(next)
+    use_library(mut s, move next, true)
+    // Login may have loaded the previous snapshot since the last UI poll.
+    if changed && (s.active || (s.devices_token >= 0 && is_running("${s.directory}/session"))) && Session.notify(c"local.mxmap.reload") != 0 {
+        s.error = "Saved. Pause and resume your shortcuts in Settings to apply the change."
+    }
+    true
+}
+
+priv fn apply(mut s: State, next: mxmap.Profile) needs { std.sys.Fs, Session } {
+    let before = current(s)
+    if before == next { return }
+    let profiles = s.profiles.clone()
+    profiles.entries[selected(s)] = next
+    if save_library(mut s, move profiles) { s.undo = .Some(before) }
+}
+
+priv fn select_profile(mut s: State, id: u64) needs { std.sys.Fs, Session } {
+    if selected(s) == id || !mxmap.can_select(s.profiles, s.model, id) { return }
+    let p = s.profiles.clone()
+    let .Some(index) = mxmap.model_index(s.model) else { return }
+    p.selected[index] = id.to_u8()
+    let _ = save_library(mut s, move p)
+}
+
+priv fn name_problem(p: mxmap.Profiles, name: str, except: u64) -> str {
+    if name.is_empty() { return "Enter a profile name." }
+    if name.len() > mxmap.NAME_LIMIT { return "That name is too long. Try a shorter one." }
+    for c in name.chars() {
+        if c < 32 || c == 127 || c == 8232 || c == 8233 { return "Use one line for the profile name." }
+    }
+    for i in 0..p.count.to_u64() {
+        if i > 0 && i < mxmap.FIRST_NAMED && p.private_used == 0 { continue }
+        if i != except && std.text.eq_ignore_ascii_case(profile_title(p, i), name) {
+            return "That name is already in use. Choose another name."
+        }
+    }
+    ""
+}
+
+// The caller validates the name first. Rebuild the label from zero so that a
+// shorter rename round-trips through MXP1 without trailing bytes.
+priv fn named_entry(source: mxmap.Profile, name: str) -> mxmap.Profile {
+    let entry = mxmap.Profile { actions: source.actions, gestures: source.gestures, length: name.len().to_u8() }
+    for j in 0..name.len() { entry.label[j] = name.byte(j) }
+    entry
+}
+
+@derive(Copy, Eq)
+priv enum NameTask { New, Duplicate, Rename }
+
+priv fn name_profile(mut s: State, value: str, task: NameTask) needs { std.sys.Fs, Session } {
+    let p = s.profiles.clone()
+    let id = if task == .Rename { selected(s) } else { p.count.to_u64() }
+    if id < mxmap.FIRST_NAMED { return }
+    if id >= mxmap.PROFILE_LIMIT {
+        s.error = "Delete a named profile before creating another."
+        return
+    }
+    let name = value.trim()
+    let problem = name_problem(p, name, id)
+    if !problem.is_empty() { s.error = problem; return }
+    if task != .Rename {
+        p.count += 1
+        let .Some(index) = mxmap.model_index(s.model) else { return }
+        p.selected[index] = id.to_u8()
+    } else if name == profile_title(p, id) { return }
+    // Default can be edited. Start fresh from the built-in actions and
+    // directions, even if the selected profile currently hides gestures.
+    let source = if task == .New { mxmap.Profile {} } else { current(s) }
+    p.entries[id] = named_entry(source, name)
+    let _ = save_library(mut s, move p)
+}
+
+priv fn delete_profile(mut s: State) needs { std.sys.Fs, Session } {
+    let id = selected(s)
+    if id < mxmap.FIRST_NAMED { return }
+    let p = s.profiles.clone()
+    for active in mut p.selected {
+        if active.to_u64() == id { active = 0 }
+        else if active.to_u64() > id { active -= 1 }
+    }
+    p.count -= 1
+    for j in id..p.count.to_u64() { p.entries[j] = p.entries[j + 1] }
+    p.entries[p.count.to_u64()] = mxmap.Profile {}
+    let _ = save_library(mut s, move p)
+}

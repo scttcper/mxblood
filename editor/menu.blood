@@ -1,0 +1,36 @@
+namespace editor
+
+// AppKit sends each selected item to addObject: on a main-thread queue.
+// The queue lives in the outer pool in start(), so the menu's weak target
+// survives every frame. Reading it in the event loop avoids calling back into
+// the view while AppKit is tracking the menu.
+priv fn install_menu() -> Object needs { System } {
+    let app = System.shared(System.nsapp())
+    let menu = System.submenu(System.item(System.menu_bar(app), 0))
+    let events = System.array(System.array_class())
+    let string = System.nsstring()
+    let blank = System.text(string, c"")
+    let enqueue = System.selector(c"addObject:")
+    let about = System.command(menu, System.text(string, c"About MXBlood"), System.selector(c"orderFrontStandardAboutPanel:"), blank, 0)
+    System.set_target(about, app)
+    System.insert(menu, System.separator(System.menu_item_class()), 1)
+    let preferences = System.command(menu, System.text(string, c"Settings…"), enqueue, System.text(string, c","), 2)
+    System.set_target(preferences, events)
+    System.set_tag(preferences, 1)
+    let setup = System.command(menu, System.text(string, c"Setup Guide"), enqueue, blank, 3)
+    System.set_target(setup, events)
+    System.set_tag(setup, 2)
+    System.insert(menu, System.separator(System.menu_item_class()), 4)
+    events
+}
+
+priv fn read_menu(menu: Object, mut s: State) needs { System } {
+    let count = System.count(menu)
+    if count == 0 { return }
+    for i in 0..count {
+        let tag = System.tag(System.at(menu, i))
+        if tag == 1 { s.queue.push(.Settings) }
+        if tag == 2 { s.queue.push(.Guide) }
+    }
+    System.clear(menu)
+}

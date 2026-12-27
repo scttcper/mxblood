@@ -1,0 +1,65 @@
+namespace editor
+
+priv fn target(slot: u64) -> u64 {
+    if slot >= 4 && slot <= 8 { 4 } else { slot }
+}
+
+priv fn assigned(s: State, slot: u64) -> str {
+    if slot == 9 { return mxmap.assignment(9, 0) }
+    mxmap.assignment(slot, actions(s)[slot])
+}
+
+priv fn action_icon(slot: u64, id: u8) -> str {
+    match id {
+        1 => "arrow.left.circle"
+        2 => "arrow.right.circle"
+        3 => "rectangle.3.group"
+        4 => "square.3.layers.3d"
+        5 => "rectangle.leftthird.inset.filled"
+        6 => "rectangle.rightthird.inset.filled"
+        7 => "doc.on.doc"
+        8 => "doc.on.clipboard"
+        9 => "xmark.rectangle"
+        10 => "plus.rectangle"
+        11 => "rectangle.2.swap"
+        12 => "arrow.uturn.backward"
+        13 => "magnifyingglass"
+        14 => "chevron.left.square"
+        15 => "chevron.right.square"
+        16 => "computermouse"
+        _ => {
+            if slot == 9 { return "arrow.left.and.right" }
+            if slot == 3 { return "arrow.up.arrow.down" }
+            if slot < 3 { return "computermouse" }
+            "nosign"
+        }
+    }
+}
+
+priv fn setup(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
+    v.row("header", header()) { mut v =>
+        heading(mut v, mxmap.name(s.model)) { mut v =>
+            let online = connected(s, s.model)
+            connection(mut v, online)
+            if online { charge(s, mut v, s.model) }
+        }
+        v.space()
+        if s.undo.is_some() {
+            button(mut v, "undo", "arrow.uturn.backward", "Undo", false, .Undo)
+        }
+        if actions(s) != mxmap.defaults() { button(mut v, "reset", "arrow.counterclockwise", "Restore defaults", false, .Reset) }
+        done(mut v, .Devices)
+    }
+    rule(mut v, "header-line")
+    let sidebar: f32 = std.num.min<f32>(348.0, std.num.max<f32>(290.0, w * 0.29))
+    let canvas_w = w - sidebar - 1.0
+    let canvas_h = h - HEADER_HEIGHT - 1.0
+    v.row("workspace", ui.Box { h: .Fill }) { mut v =>
+        diagram(s, mut v, canvas_w, canvas_h)
+        v.rect("edge", ui.Box { w: fixed(1.0), h: .Fill, style: fill(mut v, line()) })
+        v.col("inspector", ui.Box { w: fixed(sidebar), h: .Fill, style: fill(mut v, surface()) }) { mut v =>
+            if s.picker && s.slot < 9 { choices(s, mut v, canvas_h) }
+            else { inspector(s, mut v, canvas_h) }
+        }
+    }
+}

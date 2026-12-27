@@ -70,3 +70,17 @@ For a manual update using Finder, follow these steps.
 3. Check **MXBlood → Setup Guide** and resume shortcuts. The first switch from a local build to a Developer ID build may require approval for **MXBlood Shortcuts** again. Choose **Check Access**. If the helper is enabled but access still fails, remove just the old **MXBlood Shortcuts** entry and add the helper from the new installation. Re-enable login if desired.
 
 Check that profiles survive, a thumb click and swipes work, and login starts just the helper. Verify a fresh install as well as an upgrade. An installer must never grant macOS access on the user's behalf.
+
+## Windows release builds
+
+Keep the versions in `editor/package.blood` and `mapper/package.blood` in sync with the release tag and `mac/Info.plist`. The [Windows workflow](../.github/workflows/windows.yml) tests setup and saves an unsigned preview and checksums for seven days. It does not publish a release. Check [artwork redistribution rights](../README.md#inspiration-and-artwork) before distributing either package.
+
+For a signed candidate, run from a clean checkout on a Windows signing machine with the [build prerequisites](windows.md#build-from-source), Windows SDK `signtool.exe` on PATH and an accessible code signing certificate in the current user's certificate store. Set `MXBLOOD_SIGNING_THUMBPRINT` to its 40-character thumbprint.
+
+```powershell
+pwsh -File .\build.ps1 -Test -Installer -SigningThumbprint $env:MXBLOOD_SIGNING_THUMBPRINT
+```
+
+The build signs and timestamps the helper and editor before packaging. Inno Setup signs the uninstaller and final setup EXE. The build checks the app and setup signatures and writes SHA-256 checksums. Omit the signing parameter for a local unsigned preview.
+
+On a clean Windows x64 account, check the publisher and install the exact setup EXE. Test pairing, Task View, login, updating with shortcuts active and uninstalling from Settings. Verify that the saved profiles survive reinstallation. Attach the tested setup EXE, portable ZIP and matching checksum files from `build\` to the corresponding draft release.

@@ -1,5 +1,6 @@
 Package {
     name: "mapper"
+    version: "0.4.3"
     entry: "mapper.main"
     deps: [Dep { name: "mxmap" }]
     windows: Windows { product: "MXBlood", description: "MXBlood Shortcuts" }
@@ -12,7 +13,7 @@ Package {
         ]
         windows: Link {
             c_sources: ["windows.c"]
-            libs: ["user32", "setupapi", "cfgmgr32", "hid"]
+            libs: ["libvcruntime", "user32", "setupapi", "cfgmgr32", "hid"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
         macos: Link {

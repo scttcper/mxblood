@@ -1,5 +1,6 @@
 Package {
     name: "editor"
+    version: "0.4.3"
     entry: "editor.main"
     windows: Windows { icon: "MXBlood.ico", product: "MXBlood", description: "MXBlood" }
     ffi: Ffi {
@@ -25,7 +26,7 @@ Package {
         ]
         windows: Link {
             c_sources: ["windows.c"]
-            libs: ["user32", "advapi32", "shell32", "setupapi", "cfgmgr32"]
+            libs: ["libvcruntime", "user32", "advapi32", "shell32", "setupapi", "cfgmgr32"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
         macos: Link { frameworks: ["ServiceManagement", "Foundation", "AppKit"] }

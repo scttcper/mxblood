@@ -59,8 +59,13 @@ if ((blood --version) -notlike "blood $version *") {
 }
 Push-Location $root
 try {
-    blood pkg fetch --frozen
+    # A fresh runner needs package receipts before frozen checks can run.
+    $lockHash = (Get-FileHash -LiteralPath package.lock).Hash
+    blood pkg fetch
     if ($LASTEXITCODE -ne 0) { throw 'Could not verify locked Blood dependencies.' }
+    if ((Get-FileHash -LiteralPath package.lock).Hash -ne $lockHash) {
+        throw 'Blood changed package.lock during setup. Review the dependency pins.'
+    }
     blood check --frozen
     if ($LASTEXITCODE -ne 0) { throw 'Blood check failed.' }
 } finally { Pop-Location }

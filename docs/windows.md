@@ -2,11 +2,13 @@
 
 The Windows preview supports the same Bluetooth MX Master 3 and 3S models as the Mac app. It runs on Windows 10/11 x64 with Direct3D 12. USB receivers and ARM64 builds are outside this preview.
 
-## Start using shortcuts
+## Install and enable shortcuts
 
-1. Extract **MXBlood-windows-x64.zip** to a permanent folder. Keep `MXBlood.exe`, `mxagent.exe` and the `artwork` folder together. Local builds are unsigned. If Windows reports a missing `VCRUNTIME140.dll`, install Microsoft's [x64 Visual C++ runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+**Moving from the ZIP?** First open your portable copy, turn off **Start at login** if enabled, choose **Settings → Pause**, and close the editor. Your profiles carry over. You can re-enable login in the installed copy.
+
+1. Run **MXBlood-…-windows-x64-setup.exe** as your normal user. Choose **Install**, then **Open MXBlood**. The installer adds a Start menu shortcut and installs to `%LOCALAPPDATA%\Programs\MXBlood`. Unsigned previews may trigger a Windows warning. Only run builds you trust.
 2. Pair the mouse in **Settings → Bluetooth & devices**. Quit any competing mouse remapper.
-3. Open **MXBlood.exe** as a normal user. Select **Enable shortcuts**. You can close the editor and keep using the mouse. **Start at login** registers the helper for the current user only.
+3. In MXBlood, select **Enable shortcuts**. You can close the editor and keep using the mouse. **Start at login** registers the helper for the current user only.
 4. Choose **Done**, select your mouse, then click a label or dot to change an assignment. The profile selector supports creating, duplicating, renaming and deleting profiles. Edits save immediately.
 
 | Control | Windows default |
@@ -23,13 +25,16 @@ Use Ctrl+Z to undo an edit, Ctrl+P for profiles in mouse details, Ctrl+R to refr
 
 ## Pause, update or uninstall
 
-Choose **Settings → Pause** to restore the temporarily diverted buttons and stop the helper. Turn **Start at login** off before moving or removing the folder. To update, close the editor after pausing, extract the new build, then reopen MXBlood and resume shortcuts. Deleting the app folder leaves your profiles intact.
+- **Pause** in Settings restores the mouse buttons and stops the helper.
+- **Update** by closing the editor and running the new installer. Setup restores the buttons before replacing an active helper, then resumes it. If shortcuts were paused, they stay paused.
+- **Uninstall** by closing the editor and choosing **MXBlood → Uninstall** in Windows Settings under **Apps**. This removes the installed helper, shortcut and its login entry. Profiles remain in `%LOCALAPPDATA%\MXBlood`.
+- **Portable ZIP** users can extract the entire archive and open **MXBlood.exe**. Keep `artwork` and `mxagent.exe` beside it. Before replacing, moving or removing this folder, disable login, pause shortcuts and close the editor.
 
 If shortcuts stop working, check that the mouse is using its Bluetooth channel, then pause, power-cycle the mouse and resume. Windows can block synthetic input to an elevated window. Try another app running with normal privileges. Ending the helper from Task Manager can bypass shutdown cleanup. Power-cycle the mouse to clear temporary diversion after a crash.
 
 ### Read-only hardware check
 
-Pause shortcuts first. From the extracted app folder in PowerShell, run
+Pause shortcuts first. From the installation folder in PowerShell, run
 
 ```powershell
 $probe = Start-Process .\mxagent.exe -ArgumentList '--probe' -Wait -PassThru -RedirectStandardError probe.txt
@@ -44,12 +49,14 @@ The probe asks for ReprogControlsV4 and battery information for four seconds. It
 Use [PowerShell 7](https://github.com/PowerShell/PowerShell/releases), Git, [LLVM](https://github.com/llvm/llvm-project/releases) with Clang 20 or newer and lld-link, and Visual Studio Build Tools with **Desktop development with C++** and a Windows SDK. Run from an x64 developer PowerShell if Clang cannot locate the SDK. See [Blood's Windows notes](https://github.com/anomalyco/blood/blob/v0.0.24/docs/windows-bootstrap.md).
 
 ```powershell
-pwsh -File .\build.ps1 -Test
+pwsh -File .\build.ps1 -Test -Installer
 .\build\windows\MXBlood\MXBlood.exe
 ```
 
-The script verifies the [pinned Windows compiler archive](../scripts/blood-windows.sha256) before extracting Blood under `.tools`, fetches the frozen package graph, checks the workspace and builds both programs. The ZIP is `build\MXBlood-windows-x64.zip`. Omit `-Test` for a build only. Dot-source `. .\scripts\setup.ps1` for direct Blood commands in the current shell.
+The script verifies the [pinned Windows compiler archive](../scripts/blood-windows.sha256) before extracting Blood under `.tools`, fetches the frozen package graph, checks the workspace and builds both programs. With `-Installer` it also verifies and extracts [Inno Setup](../scripts/inno.ps1) in portable mode under `.tools`. The versioned setup EXE, `MXBlood-windows-x64.zip` and their `.sha256` files appear in `build\`. Omit `-Installer` for just the portable build. Omit `-Test` for a build only. Dot-source `. .\scripts\setup.ps1` for direct Blood commands in the current shell.
 
 Tests run optimized with Blood's allocation guards. They include an isolated [HID++ replay](../scripts/windows-replay.c) that captures Win32 input instead of sending keystrokes, a duplicate-helper and shutdown check, and native offscreen UI tests. The rendered previews use synthetic devices and profiles. On a runner without Direct3D, use `-Test -SkipGpu`. Neither test mode opens the user's mouse.
+
+With `-Test -Installer`, the [installer tests](../scripts/test-installer.ps1) use a temporary app identity and login key to verify installed files, shortcuts, upgrades, downgrade protection, repair and removal. See [Windows release builds](releasing.md#windows-release-builds) for signing.
 
 The [Blood helper loop](../mapper/windows.blood) shares the protocol, gesture state, battery logic and profile reloads with macOS. The [Win32 adapter](../mapper/windows.c) waits on overlapped HID reads, device notifications and session events. Only Bluetooth vendor collections with a supported product and the expected report lengths qualify. The [editor](../editor/windows.blood) uses Blood UI's Direct3D and DirectWrite backend with native [Windows dialogs and login integration](../editor/windows.c).

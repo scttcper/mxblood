@@ -16,7 +16,7 @@ Built with [Blood](https://blood-lang.org/) and [Blood UI](https://github.com/an
 
 ### Windows preview
 
-Extract the entire Windows ZIP and open **MXBlood.exe**. Choose **Enable shortcuts** to start the background helper. **Start at login** is optional. To build the ZIP from source, run `pwsh -File .\build.ps1` with LLVM and the Visual Studio C++ tools installed. See [Windows setup, shortcuts and troubleshooting](docs/windows.md).
+Run **MXBlood-…-windows-x64-setup.exe**, then open **MXBlood** from Start and choose **Enable shortcuts**. The installer works without administrator access. **Start at login** is optional. A portable ZIP is also available. See [Windows installation, upgrades and building from source](docs/windows.md).
 
 ### macOS from source
 

@@ -425,6 +425,7 @@ test "normal use has no service controls while paused shortcuts can be resumed" 
     assert routed(mut s, settings.child("about").child("guide")) == .Some(.Guide)
 }
 
+@target(os: "macos")
 test "setup switches between an explicit request, the correct settings pane, retry and success" {
     let s = State { page: .Guide, onboarding: true }
     let guide = ui.key("root").child("guide").child("body").child("checklist")
@@ -601,4 +602,17 @@ test "all pages allow the host to lay out a dragged window synchronously" {
         let _ = scene.step_with(s, mut sh, ui.OutlineText { advance: 6.7 }, draw)
         assert !scene.reads_viewport()
     }
+}
+
+@target(os: "windows")
+test "Windows setup offers enable and pause without a Mac access prompt" {
+    let s = State { page: .Guide, onboarding: true }
+    let actions = ui.key("root").child("guide").child("body").child("checklist").child("access").child("details").child("actions")
+    assert routed(mut s, actions.child("enable")) == .Some(.Shortcuts(.Enable))
+    assert routed(mut s, actions.child("privacy")).is_none()
+    s.active = true
+    s.report = .Connected
+    assert routed(mut s, actions.child("pause")) == .Some(.Shortcuts(.Pause))
+    assert assigned(s, 4) == "Task View" && assigned(s, 6) == "Show desktop"
+    assert key_hint(3) == "Win+Tab" && key_hint(7) == "Ctrl+C"
 }

@@ -144,7 +144,33 @@ priv fn change_note(change: Change) -> str {
     if change.action == .Pause { "Pausing shortcuts…" } else { "Enabling shortcuts…" }
 }
 
+priv fn signal_mapper(stop: bool) -> bool needs { Session } {
+    if std.os.target() is .Windows { return Session.win_signal(stop) }
+    if stop { return Session.notify(c"local.mxmap.stop") == 0 }
+    Session.notify(c"local.mxmap.reload") == 0
+}
+
+priv fn login_status() -> i64 needs { System } {
+    if std.os.target() is .Windows { return System.win_login(-1) }
+    let pool = System.pool()
+    defer System.drain(pool)
+    System.status(login_item())
+}
+
 priv fn read_session(mut s: State) needs { std.sys.Fs, Session, System } {
+    if std.os.target() is .Windows {
+        let word = Session.win_state()
+        let running = s.active
+        s.active = word != 0
+        if s.active || running || s.report != .Unknown { s.report = mxmap.windows_report(word) }
+        finish_change(mut s, "${s.directory}/session", std.perf.now_ns())
+        if (word & mxmap.WINDOWS_BLOCKED) != 0 && (s.device_status & mxmap.WINDOWS_BLOCKED) == 0 && s.error.is_empty() {
+            s.error = "Windows blocked a shortcut. Try it in an app running without administrator privileges."
+        }
+        track_devices(mut s, word & 0xffffffff)
+        if s.page == .Settings || s.page == .Guide { s.login = login_status() }
+        return
+    }
     let pool = System.pool()
     defer System.drain(pool)
     let path = "${s.directory}/session"
@@ -170,9 +196,7 @@ priv fn needs_guide(s: State, dismissed: bool) -> bool {
 priv fn show_guide(mut s: State) needs { System } {
     if s.page != .Guide { s.guide_from = s.page }
     go(mut s, .Guide)
-    let pool = System.pool()
-    defer System.drain(pool)
-    s.login = System.status(login_item())
+    s.login = login_status()
 }
 
 priv fn leave_guide(mut s: State) needs { std.sys.Fs } {
@@ -189,8 +213,13 @@ priv fn change_shortcuts(mut s: State, action: ShortcutAction) needs { Session, 
     if s.pending.is_some() || s.active != (action == .Pause) { return }
     let written = if s.active { 0 } else { report_time("${s.directory}/session") }
     if s.active {
-        if Session.notify(c"local.mxmap.stop") != 0 {
+        if !signal_mapper(true) {
             s.error = "Couldn’t pause your shortcuts. Try again."
+            return
+        }
+    } else if std.os.target() is .Windows {
+        if !Session.win_launch() {
+            s.error = "Couldn’t start mxagent.exe. Keep it in the same folder as MXBlood.exe."
             return
         }
     } else if !launch_mapper(helper_path(s), action == .RequestAccess) {
@@ -231,13 +260,12 @@ priv fn update(mut s: State, move msg: Msg, anchor: Option<ui.Rect> = .None) nee
             if s.page == .Guide { leave_guide(mut s) }
             if s.page != .Settings { s.previous = s.page }
             go(mut s, .Settings)
-            let pool = System.pool()
-            s.login = System.status(login_item())
-            System.drain(pool)
+            s.login = login_status()
         }
         .Guide => show_guide(mut s)
         .Dismiss => {}
         .CopyAndOpenAccess => {
+            if std.os.target() is .Windows { return }
             let pool = System.pool()
             defer System.drain(pool)
             if !copy_helper_path(s, System.clipboard(System.pasteboard_class())) {
@@ -247,11 +275,16 @@ priv fn update(mut s: State, move msg: Msg, anchor: Option<ui.Rect> = .None) nee
             }
         }
         .OpenAccess => {
+            if std.os.target() is .Windows { return }
             if !open_access_settings() { s.error = "Open Privacy & Security in System Settings." }
         }
         .Shortcuts(action) => change_shortcuts(mut s, action)
         .Pair => go(mut s, .Add)
         .Bluetooth => {
+            if std.os.target() is .Windows {
+                if !System.win_bluetooth() { s.error = "Open Bluetooth & devices in Windows Settings." }
+                return
+            }
             if run_tool(["/usr/bin/open", "x-apple.systempreferences:com.apple.BluetoothSettings"]).is_none() {
                 s.error = "Couldn’t open Bluetooth settings"
             }
@@ -269,8 +302,14 @@ priv fn update(mut s: State, move msg: Msg, anchor: Option<ui.Rect> = .None) nee
                 std.sys.IoError { .. } => s.error = "Couldn’t save the layout"
             }
         }
-        .LoginSettings => System.open_login_settings(System.service())
+        .LoginSettings => { if std.os.target() is .MacOs { System.open_login_settings(System.service()) } }
         .ToggleLogin => {
+            if std.os.target() is .Windows {
+                let enabled = s.login != 1
+                s.login = set_login(enabled)
+                if s.login < 0 || enabled != (s.login == 1) { s.error = "Couldn’t update Windows startup settings." }
+                return
+            }
             let pool = System.pool()
             defer System.drain(pool)
             let enable = s.login != 1
@@ -348,6 +387,7 @@ priv fn update(mut s: State, move msg: Msg, anchor: Option<ui.Rect> = .None) nee
             } else { go(mut s, .Devices) }
         }
         .RevealMapper => {
+            if std.os.target() is .Windows { return }
             if run_tool(["/usr/bin/open", "-R", helper_path(s)]).is_none() {
                 s.error = "Couldn’t show the shortcut helper in Finder."
             }

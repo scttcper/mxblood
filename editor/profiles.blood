@@ -91,7 +91,7 @@ priv fn save_library(mut s: State, move next: mxmap.Profiles) -> bool needs { st
     let changed = mxmap.resolved(s.profiles) != mxmap.resolved(next)
     use_library(mut s, move next, true)
     // Login may have loaded the previous snapshot since the last UI poll.
-    if changed && (s.active || (s.devices_token >= 0 && is_running("${s.directory}/session"))) && Session.notify(c"local.mxmap.reload") != 0 {
+    if changed && (s.active || (s.devices_token >= 0 && is_running("${s.directory}/session"))) && !signal_mapper(false) {
         s.error = "Saved. Pause and resume your shortcuts in Settings to apply the change."
     }
     true

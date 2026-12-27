@@ -103,7 +103,7 @@ priv fn preferences(s: State, mut v: ui.View<Msg>) {
                 }
                 rule(mut v, "second")
                 v.row("bluetooth", setting_row()) { mut v =>
-                    setting_label(mut v, "antenna.radiowaves.left.and.right", "Bluetooth", "Pair or remove a mouse in System Settings.")
+                    setting_label(mut v, "antenna.radiowaves.left.and.right", "Bluetooth", if std.os.target() is .Windows { "Pair or remove a mouse in Windows Settings." } else { "Pair or remove a mouse in System Settings." })
                     button(mut v, "open", "arrow.up.forward", "Open Bluetooth", false, .Bluetooth)
                 }
             }
@@ -111,8 +111,8 @@ priv fn preferences(s: State, mut v: ui.View<Msg>) {
             v.row("about", ui.Box { h: fixed(32.0), align: .Center, gap: 18.0, pad: ui.Insets { left: 22.0, right: 12.0 } }) { mut v =>
                 text(mut v, "version", "${s.product} ${s.version}", 12.5, ui.FACE_MEDIUM, muted())
                 v.space()
-                text(mut v, "settings-key", "⌘,  Settings", 12.5, ui.FACE_REGULAR, muted())
-                text(mut v, "refresh-key", "⌘R  Refresh devices", 12.5, ui.FACE_REGULAR, muted())
+                text(mut v, "settings-key", if std.os.target() is .Windows { "Ctrl+,  Settings" } else { "⌘,  Settings" }, 12.5, ui.FACE_REGULAR, muted())
+                text(mut v, "refresh-key", if std.os.target() is .Windows { "Ctrl+R  Refresh devices" } else { "⌘R  Refresh devices" }, 12.5, ui.FACE_REGULAR, muted())
                 // The first row already leads to the guide when setup is needed.
                 if (s.pending.is_some() && !s.active) || !needs_setup(s) { quiet_link(mut v, "guide", "Setup Guide", .Guide) }
             }

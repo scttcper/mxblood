@@ -125,14 +125,20 @@ priv fn ask_profile_name(mut s: State, task: NameTask) needs { System, Session, 
         s.error = "Delete a named profile before creating another."
         return
     }
-    let alert = System.create(System.alert_class())
-    defer System.release(alert)
     let old = profile_title(s.profiles, selected(s))
     let (title, description, button) = match task {
         .New => ("New Profile", "This device will start fresh with MXBlood’s original shortcuts. Your saved profiles won’t change.", "Create")
         .Duplicate => ("Duplicate “$old”", "This device will use a separate copy of the current buttons and gestures.", "Duplicate")
         .Rename => ("Rename “$old”", "The new name will appear wherever you use this profile.", "Rename")
     }
+    if std.os.target() is .Windows {
+        let value: [u8; 256] = [0; 256]
+        let n = System.win_name(title, suggested_name(s, task), mut value)
+        if n > 0 { name_profile(mut s, std.text.from_utf8_slice(value[0..n]) ?? "", task) }
+        return
+    }
+    let alert = System.create(System.alert_class())
+    defer System.release(alert)
     System.message(alert, ns(title))
     System.inform(alert, ns(description))
     let field = System.text_field(System.text_field_class(), ns(suggested_name(s, task)))
@@ -156,9 +162,15 @@ priv fn ask_profile_name(mut s: State, task: NameTask) needs { System, Session, 
 }
 
 priv fn confirm_delete(mut s: State) needs { System, Session, std.sys.Fs } {
+    let name = profile_title(s.profiles, selected(s))
+    if std.os.target() is .Windows {
+        if System.win_confirm("Delete “$name”? Any mouse using this profile will switch to Default. This can’t be undone.") {
+            delete_profile(mut s)
+        }
+        return
+    }
     let alert = System.create(System.alert_class())
     defer System.release(alert)
-    let name = profile_title(s.profiles, selected(s))
     System.message(alert, ns("Delete “$name”?"))
     System.inform(alert, ns("Any device using this profile will switch to Default. This can’t be undone."))
     let _ = System.button(alert, ns("Cancel"))
@@ -170,6 +182,10 @@ priv fn confirm_delete(mut s: State) needs { System, Session, std.sys.Fs } {
 // Track a native menu at the actual Blood control rectangle. AppKit handles
 // keyboard navigation, dismissal, focus and screen edges. No global input tap.
 priv fn profile_menu(mut s: State, model: u8, r: ui.Rect) needs { System, Session, std.sys.Fs } {
+    if std.os.target() is .Windows {
+        windows_profiles(mut s, model, r)
+        return
+    }
     let pool = System.pool()
     defer System.drain(pool)
     let .Some(win) = System.key_window(System.shared(System.nsapp())) else { return }

@@ -31,12 +31,22 @@ test "legacy shortcuts must be exactly one valid nine-byte record" {
 }
 
 pub fn settings_path() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        let local = std.sys.Env.var("LOCALAPPDATA") ?? ""
+        if local.is_empty() { return "" }
+        return "$local/MXBlood"
+    }
     let home = std.sys.Env.var("HOME") ?? ""
     if home.is_empty() { return "" }
     "$home/Library/Application Support/MXMap"
 }
 
 pub fn action_name(id: u8) -> str {
+    if std.os.target() is .Windows {
+        if id == 3 { return "Task View" }
+        if id == 4 { return "Show desktop" }
+        if id == 13 { return "Search" }
+    }
     match id {
         1 => "Back"
         2 => "Forward"

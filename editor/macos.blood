@@ -16,6 +16,17 @@ priv struct MenuPoint { x: f64, y: f64 }
 priv struct OSVersion { major: i64, minor: i64, patch: i64 }
 
 priv extern service System {
+    fn win_directory(mut path: [u8]) -> u64 = "mx_directory"
+    fn win_login(change: i32) -> i64 = "mx_login"
+    fn win_bluetooth() -> bool = "mx_bluetooth"
+    fn win_inventory(vendor: i32, pid: i32) -> i32 = "mx_inventory"
+    fn win_menu() -> u64 = "mx_menu"
+    fn win_add(menu: u64, id: i32, title: [u8], checked: bool) = "mx_add"
+    fn win_popup(menu: u64, x: f32, y: f32) -> i32 = "mx_popup"
+    fn win_name(title: [u8], suggestion: [u8], mut name: [u8]) -> u64 = "mx_name"
+    fn win_confirm(message: [u8]) -> bool = "mx_confirm"
+
+    // AppKit
     @objc_class("NSProcessInfo") fn process_info_class() -> Object
     @objc("processInfo") fn process_info(cls: Object) -> Object
     @objc("isOperatingSystemAtLeastVersion:") fn at_least(info: Object, move version: OSVersion) -> bool
@@ -198,6 +209,7 @@ priv fn login_item() -> Object needs { System } {
 }
 
 priv fn set_login(enabled: bool) -> i64 needs { System } {
+    if std.os.target() is .Windows { return System.win_login(if enabled { 1 } else { 0 }) }
     let item = login_item()
     let before = System.status(item)
     if enabled && (before == 0 || before == 3) { let _ = System.register_login(item, .None) }
@@ -206,6 +218,10 @@ priv fn set_login(enabled: bool) -> i64 needs { System } {
 }
 
 priv extern service Session {
+    fn win_state() -> u64 = "mx_state"
+    fn win_signal(stop: bool) -> bool = "mx_signal"
+    fn win_launch() -> bool = "mx_launch"
+
     fn file(path: std.ffi.CStr, mode: std.ffi.CStr) -> Option<Object> = "fopen"
     fn fd(file: Object) -> i32 = "fileno"
     fn close_file(file: Object) -> i32 = "fclose"
@@ -217,6 +233,7 @@ priv extern service Session {
 }
 
 priv fn is_running(path: str) -> bool needs { Session } {
+    if std.os.target() is .Windows { return Session.win_state() != 0 }
     provide { std.mem.Arena } {
         let file = std.ffi.CStr.from_str(path) ?? c""
         let .Some(f) = Session.file(file, c"r") else { return false }
@@ -343,7 +360,8 @@ priv fn inventory(json: str) -> Inventory fails { std.json.Bad } {
     result
 }
 
-priv fn scan() -> Option<Inventory> needs { std.sys.Process } {
+priv fn scan() -> Option<Inventory> needs { std.sys.Process, System } {
+    if std.os.target() is .Windows { return windows_inventory() }
     let .Some(raw) = run_tool(["/usr/sbin/system_profiler", "SPBluetoothDataType", "-json"]) else { return .None }
     let found = inventory(raw) catch { std.json.Bad { .. } => return .None }
     .Some(found)

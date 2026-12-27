@@ -1,30 +1,30 @@
 namespace mapper
 
-priv fn post_key(code: u16, down: bool, flags: u64) needs { Mac } {
-    let .Some(event) = Mac.keyboard(.None, code, down) else { return }
-    defer Mac.release(event)
+priv fn post_key(code: u16, down: bool, flags: u64) needs { Platform } {
+    let .Some(event) = Platform.keyboard(.None, code, down) else { return }
+    defer Platform.release(event)
     // Quartz labels the arrow cluster with NumericPad and SecondaryFn.
     let extra: u64 = if code >= 123 && code <= 126 { 0xa00000 } else { 0 }
-    Mac.flags(event, flags | extra)
-    Mac.post(1, event)
+    Platform.flags(event, flags | extra)
+    Platform.post(1, event)
 }
 
-priv fn middle_click() needs { Mac } {
-    let .Some(cursor) = Mac.event(.None) else { return }
-    defer Mac.release(cursor)
-    let location = Mac.location(cursor)
+priv fn middle_click() needs { Platform } {
+    let .Some(cursor) = Platform.event(.None) else { return }
+    defer Platform.release(cursor)
+    let location = Platform.location(cursor)
     for kind in 25..27 {
-        if Mac.mouse(.None, kind.to_u32(), location, 2) is .Some(e) {
-            Mac.post(0, e)
-            Mac.release(e)
+        if Platform.mouse(.None, kind.to_u32(), location, 2) is .Some(e) {
+            Platform.post(0, e)
+            Platform.release(e)
         }
     }
 }
 
-priv fn fire(action: u8) needs { Mac } {
+priv fn fire(action: u8) needs { Platform } {
     if action == 0 { return }
-    let pool = Mac.pool()
-    defer Mac.drain(pool)
+    let pool = Platform.pool()
+    defer Platform.drain(pool)
     if action == 16 {
         middle_click()
     } else {
@@ -59,7 +59,7 @@ priv fn can_post(mut a: Agent, allowed: bool) -> bool {
     allowed
 }
 
-priv fn handle(mut a: Agent, i: u64, b: [u8]) needs { Mac } {
+priv fn handle(mut a: Agent, i: u64, b: [u8]) needs { Platform } {
     let d = a.devices[i]
     if a.state != .Running || d.failed { return }
     let .Some(index) = mxmap.model_index(d.model) else { return }
@@ -81,19 +81,41 @@ priv fn handle(mut a: Agent, i: u64, b: [u8]) needs { Mac } {
         a.devices[i] = d
         if d.failed || d.ready {
             refresh(a)
-            Mac.wake(Mac.loop_main())
+            if std.os.target() is .MacOs { Platform.wake(Platform.loop_main()) }
         }
     } else if b[2] != d.feature {
         let changed = battery_reply(mut d, b)
         a.devices[i] = d
         if changed { refresh(a) }
     } else if a.mode == .Live {
-        let batch = mxmap.input(d.feature, b, mut d.state, actions)
+        let batch = if std.os.target() is .Windows {
+            win_input(mut d, b, actions)
+        } else {
+            mxmap.input(d.feature, b, mut d.state, actions)
+        }
         a.devices[i] = d
         if batch == 0 { return }
-        if !can_post(mut a, Mac.allowed()) {
+        if std.os.target() is .Windows {
+            while batch != 0 {
+                let action = (batch & 255).to_u8()
+                if action != 0 {
+                    let key = mxmap.windows_key(action)
+                    // Windows can refuse input to a higher-integrity window.
+                    // Keep ordinary applications working after focus changes.
+                    let blocked = !Platform.win_keys(key.first, key.second, key.key, action == 16)
+                    if a.input_blocked != blocked {
+                        a.input_blocked = blocked
+                        refresh(a)
+                    }
+                    if blocked { return }
+                }
+                batch = batch >> 8
+            }
+            return
+        }
+        if !can_post(mut a, Platform.allowed()) {
             // The main loop restores every diverted control before exiting.
-            Mac.wake(Mac.loop_main())
+            Platform.wake(Platform.loop_main())
             return
         }
         while batch != 0 {
@@ -105,10 +127,11 @@ priv fn handle(mut a: Agent, i: u64, b: [u8]) needs { Mac } {
 
 // All callbacks and run loop transitions share one serial main thread. The
 // context is allocated before registration and outlives the scheduled manager.
+@target(os: "macos")
 @c_fn("mx_attached")
 pub fn attached(ctx: std.ffi.MutPtr<Agent>, result: i32, _manager: Ref, device: Ref) {
     if result != 0 { return }
-    provide { Mac, Driver, std.Unsafe } {
+    provide { Platform, Driver, std.Unsafe } {
         let model = model_of(device)
         if model == 0 { return }
         let a = ctx.read()
@@ -119,32 +142,34 @@ pub fn attached(ctx: std.ffi.MutPtr<Agent>, result: i32, _manager: Ref, device: 
                 begin(mut a.devices[i])
                 ctx.write(a)
                 refresh(a)
-                Mac.wake(Mac.loop_main())
+                Platform.wake(Platform.loop_main())
                 return
             }
         }
     }
 }
 
+@target(os: "macos")
 @c_fn("mx_removed")
 pub fn removed(ctx: std.ffi.MutPtr<Agent>, _result: i32, _manager: Ref, device: Ref) {
-    provide { Mac, std.Unsafe } {
+    provide { Platform, std.Unsafe } {
         let a = ctx.read()
         for i in 0..2 {
             if a.devices[i].device == device {
                 a.devices[i] = Mouse {}
                 ctx.write(a)
                 refresh(a)
-                Mac.wake(Mac.loop_main())
+                Platform.wake(Platform.loop_main())
             }
         }
     }
 }
 
+@target(os: "macos")
 @c_fn("mx_report")
 pub fn report(ctx: std.ffi.MutPtr<Agent>, result: i32, device: Ref, _kind: u32, id: u32, bytes: std.ffi.Ptr<u8>, length: i64) {
     if result != 0 || !((id == 17 && length == 20) || (id == 16 && length == 7)) { return }
-    provide { Mac, std.Unsafe } {
+    provide { Platform, std.Unsafe } {
         let a = ctx.read()
         for i in 0..2 {
             if a.devices[i].device == device {

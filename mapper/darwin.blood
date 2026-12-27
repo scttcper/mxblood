@@ -1,12 +1,17 @@
 namespace mapper
 
-// Opaque macOS references. Only Apple's APIs create non-null references.
+// IOHIDDeviceRef on macOS, one-based device slot on Windows.
 @repr(transparent) @derive(Copy, Eq)
 priv struct Ref { priv raw: u64 = 0 }
 @repr(C) @derive(Copy)
 priv struct Point { x: f64, y: f64 }
 
-priv extern service Mac {
+priv extern service Platform {
+    fn win_send(slot: u64, data: [u8]) -> bool = "mx_send"
+    fn win_keys(first: u16, second: u16, key: u16, middle: bool) -> bool = "mx_keys"
+    fn win_status(word: u64) = "mx_status"
+
+    // Darwin
     fn release(obj: Ref) = "CFRelease"
     fn pool() -> Ref = "objc_autoreleasePoolPush"
     fn drain(pool: Ref) = "objc_autoreleasePoolPop"
@@ -59,30 +64,38 @@ priv extern service Mac {
     fn cancel(token: i32) -> u32 = "notify_cancel"
 }
 
-priv fn cf(s: std.ffi.CStr) -> Ref needs { Mac } { Mac.text(.None, s, 0x08000100) }
+priv fn cf(s: std.ffi.CStr) -> Ref needs { Platform } { Platform.text(.None, s, 0x08000100) }
 
-priv fn add_number(d: Ref, name: std.ffi.CStr, value: i32) needs { Mac } {
+priv fn add_number(d: Ref, name: std.ffi.CStr, value: i32) needs { Platform } {
     let key = cf(name)
-    let n = Mac.number(.None, 3, [value])
-    Mac.put(d, key, n)
-    Mac.release(n)
-    Mac.release(key)
+    let n = Platform.number(.None, 3, [value])
+    Platform.put(d, key, n)
+    Platform.release(n)
+    Platform.release(key)
 }
 
-priv fn match_mice(manager: Ref) needs { Mac } {
-    let matches = Mac.array(.None, 0, Mac.array_callbacks())
-    defer Mac.release(matches)
+priv fn match_mice(manager: Ref) needs { Platform } {
+    let matches = Platform.array(.None, 0, Platform.array_callbacks())
+    defer Platform.release(matches)
     for product in mxmap.products() {
-        let item = Mac.dict(.None, 0, Mac.key_callbacks(), Mac.value_callbacks())
+        let item = Platform.dict(.None, 0, Platform.key_callbacks(), Platform.value_callbacks())
         add_number(item, c"VendorID", mxmap.LOGITECH)
         add_number(item, c"ProductID", product.pid)
-        Mac.append(matches, item)
-        Mac.release(item)
+        Platform.append(matches, item)
+        Platform.release(item)
     }
-    Mac.matching(manager, matches)
+    Platform.matching(manager, matches)
 }
 
 priv extern service Driver {
+    fn win_open(idle: bool, probe: bool) -> i32 = "mx_open"
+    fn win_close() = "mx_close"
+    fn win_wait(ms: u32, mut packet: [u8]) -> i32 = "mx_wait"
+    fn win_scan(vendor: i32, products: [i32], mut attached: [i32]) -> bool = "mx_scan"
+    fn win_drop(slot: u64) = "mx_drop"
+    fn win_test(cmd: i32) -> i32 = "mx_test"
+
+    // Darwin
     fn count(list: Ref) -> i64 = "CFArrayGetCount"
     fn item(list: Ref, index: i64) -> Ref = "CFArrayGetValueAtIndex"
     fn get(dict: Ref, key: Ref) -> Option<Ref> = "CFDictionaryGetValue"
@@ -111,26 +124,26 @@ priv extern service Driver {
     fn notify(name: std.ffi.CStr, sig: i32, @ptr mut value: [i32]) -> u32 = "notify_register_signal"
 }
 
-priv fn value_of(number: Ref) -> i32 needs { Mac } {
+priv fn value_of(number: Ref) -> i32 needs { Platform } {
     let n: [i32; 1] = [0]
-    if Mac.integer(number, 3, mut n) { n[0] } else { 0 }
+    if Platform.integer(number, 3, mut n) { n[0] } else { 0 }
 }
 
-priv fn model_of(device: Ref) -> u8 needs { Mac, Driver } {
+priv fn model_of(device: Ref) -> u8 needs { Platform, Driver } {
     let transport = cf(c"Transport")
     let bluetooth = cf(c"Bluetooth")
     let product = cf(c"ProductID")
     let usages = cf(c"DeviceUsagePairs")
     let usage = cf(c"DeviceUsagePage")
-    defer Mac.release(transport)
-    defer Mac.release(bluetooth)
-    defer Mac.release(product)
-    defer Mac.release(usages)
-    defer Mac.release(usage)
-    let .Some(t) = Mac.property(device, transport) else { return 0 }
-    if !Mac.starts_with(t, bluetooth) { return 0 }
-    let .Some(pid) = Mac.property(device, product) else { return 0 }
-    let .Some(pairs) = Mac.property(device, usages) else { return 0 }
+    defer Platform.release(transport)
+    defer Platform.release(bluetooth)
+    defer Platform.release(product)
+    defer Platform.release(usages)
+    defer Platform.release(usage)
+    let .Some(t) = Platform.property(device, transport) else { return 0 }
+    if !Platform.starts_with(t, bluetooth) { return 0 }
+    let .Some(pid) = Platform.property(device, product) else { return 0 }
+    let .Some(pairs) = Platform.property(device, usages) else { return 0 }
     for i in 0..Driver.count(pairs) {
         if Driver.get(Driver.item(pairs, i), usage) is .Some(page) {
             if value_of(page) >= 0xff00 {

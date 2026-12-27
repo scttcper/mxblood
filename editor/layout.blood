@@ -18,7 +18,9 @@ priv fn text(mut v: ui.View<Msg>, key: str, value: str, pt: f32, face: u8, color
 }
 
 priv fn symbol(mut v: ui.View<Msg>, key: str, name: str, size: f32, color: ui.Color) {
-    v.system_symbol(key, name, size + 4.0, size, 1, .Color(color))
+    if std.os.target() is .Windows {
+        v.system_symbol(key, windows_symbol(name), size + 4.0, size, 1, .Color(color))
+    } else { v.system_symbol(key, name, size + 4.0, size, 1, .Color(color)) }
 }
 
 priv fn fill(mut v: ui.View<Msg>, color: ui.Color) -> ui.StyleId {

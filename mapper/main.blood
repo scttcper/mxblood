@@ -1,22 +1,24 @@
 namespace mapper
 
+@target(os: "macos")
 @c_fn("mx_stop")
 pub fn stop(ctx: std.ffi.MutPtr<Agent>) {
-    provide { std.Unsafe, Mac } {
+    provide { std.Unsafe, Platform } {
         let a = ctx.read()
         if a.state == .Running { a.state = .Paused }
         ctx.write(a)
-        Mac.wake(Mac.loop_main())
+        Platform.wake(Platform.loop_main())
     }
 }
 
+@target(os: "macos")
 @c_fn("mx_reload")
 pub fn reload(ctx: std.ffi.MutPtr<Agent>) {
-    provide { std.Unsafe, Mac } {
+    provide { std.Unsafe, Platform } {
         let a = ctx.read()
         a.reload = true
         ctx.write(a)
-        Mac.wake(Mac.loop_main())
+        Platform.wake(Platform.loop_main())
     }
 }
 
@@ -35,25 +37,25 @@ priv fn unlisten(source: Ref) needs { Driver } {
     Driver.release(source)
 }
 
-priv fn token(name: std.ffi.CStr) -> i32 needs { Mac } {
+priv fn token(name: std.ffi.CStr) -> i32 needs { Platform } {
     let out: [i32; 1] = [-1]
-    if Mac.token(name, mut out) == 0 { out[0] } else { -1 }
+    if Platform.token(name, mut out) == 0 { out[0] } else { -1 }
 }
 
 // Use the existing HOME string and a static relative path. The usual login
 // path needs no temporary strings or directory creation.
-priv fn enter_settings() -> bool needs { Mac, std.sys.Fs } {
-    let .Some(home) = Mac.getenv(c"HOME") else { return false }
-    if Mac.chdir(home) != 0 { return false }
+priv fn enter_settings() -> bool needs { Platform, std.sys.Fs } {
+    let .Some(home) = Platform.getenv(c"HOME") else { return false }
+    if Platform.chdir(home) != 0 { return false }
     let dir = c"Library/Application Support/MXMap"
-    if Mac.chdir(dir) == 0 { return true }
+    if Platform.chdir(dir) == 0 { return true }
     std.sys.Fs.make_dir_all("Library/Application Support/MXMap") catch {
         std.sys.IoError { .. } => return false
     }
-    Mac.chdir(dir) == 0
+    Platform.chdir(dir) == 0
 }
 
-priv fn reload_mappings(mut a: Agent, next: [[u8; 9]; 2]) needs { Mac } {
+priv fn reload_mappings(mut a: Agent, next: [[u8; 9]; 2]) needs { Platform } {
     let restarted = false
     for i in 0..2 {
         let .Some(model) = mxmap.model_index(a.devices[i].model) else { continue }
@@ -73,7 +75,7 @@ priv fn reload_mappings(mut a: Agent, next: [[u8; 9]; 2]) needs { Mac } {
 
 // Zero means the loop can sleep until a callback wakes it. A probe passes
 // its remaining duration, which a pending request can shorten.
-priv fn next_wait(mut a: Agent, now: f64, timeout: f64) -> f64 needs { Mac } {
+priv fn next_wait(mut a: Agent, now: f64, timeout: f64) -> f64 needs { Platform } {
     let wait = timeout
     for i in 0..2 {
         let d = a.devices[i]
@@ -93,7 +95,7 @@ priv fn next_wait(mut a: Agent, now: f64, timeout: f64) -> f64 needs { Mac } {
     wait
 }
 
-priv fn serve(ctx: std.ffi.MutPtr<Agent>, mode: Mode) -> u8 needs { Driver, Mac, std.Unsafe, std.sys.Fs, std.sys.Stdio } {
+priv fn serve(ctx: std.ffi.MutPtr<Agent>, mode: Mode) -> u8 needs { Driver, Platform, std.Unsafe, std.sys.Fs, std.sys.Stdio } {
     // The live reload notification is registered before this read. A save
     // during login is either already visible here or has a reload queued.
     if mode != .Probe {
@@ -101,23 +103,23 @@ priv fn serve(ctx: std.ffi.MutPtr<Agent>, mode: Mode) -> u8 needs { Driver, Mac,
         a.mappings = mxmap.load_mappings()
         ctx.write(a)
     }
-    let manager = Mac.manager(.None, 0)
-    defer Mac.release(manager)
+    let manager = Platform.manager(.None, 0)
+    defer Platform.release(manager)
     match_mice(manager)
-    let runloop = Mac.loop_main()
-    let default_mode = Mac.default_mode().read()
+    let runloop = Platform.loop_main()
+    let default_mode = Platform.default_mode().read()
     if mode != .Idle {
         Driver.on_attach(manager, Driver.attached(), ctx)
         Driver.on_remove(manager, Driver.removed(), ctx)
         Driver.on_report(manager, Driver.report(), ctx)
-        if Mac.open(manager, 0) != 0 {
+        if Platform.open(manager, 0) != 0 {
             status(ctx.read().status_fd, .HidFailed)
             return 3
         }
     }
-    defer { if mode != .Idle { let _ = Mac.close(manager, 0) } }
-    Mac.schedule(manager, runloop, default_mode)
-    defer Mac.unschedule(manager, runloop, default_mode)
+    defer { if mode != .Idle { let _ = Platform.close(manager, 0) } }
+    Platform.schedule(manager, runloop, default_mode)
+    defer Platform.unschedule(manager, runloop, default_mode)
     let end = now_seconds() + 3.0
     loop {
         let a = ctx.read()
@@ -134,8 +136,8 @@ priv fn serve(ctx: std.ffi.MutPtr<Agent>, mode: Mode) -> u8 needs { Driver, Mac,
         let wait = next_wait(mut a, now, timeout)
         ctx.write(a)
         if a.reload && !pending(a) { continue }
-        if wait == 0.0 { Mac.run_until_stopped() }
-        else { let _ = Mac.run(default_mode, wait, false) }
+        if wait == 0.0 { Platform.run_until_stopped() }
+        else { let _ = Platform.run(default_mode, wait, false) }
     }
     let a = ctx.read()
     let found = false
@@ -156,32 +158,32 @@ priv fn serve(ctx: std.ffi.MutPtr<Agent>, mode: Mode) -> u8 needs { Driver, Mac,
 
 // A status read takes a short shared lock. Give that reader time to
 // finish without ever blocking on an already-running helper.
-priv fn own_session(fd: i32) -> bool needs { Mac } {
+priv fn own_session(fd: i32) -> bool needs { Platform } {
     for attempt in 0..5 {
-        if attempt > 0 { let _ = Mac.sleep_us(20_000) }
-        if Mac.lock(fd, 6) == 0 { return true }
+        if attempt > 0 { let _ = Platform.sleep_us(20_000) }
+        if Platform.lock(fd, 6) == 0 { return true }
     }
     false
 }
 
-priv fn run(mode: Mode) -> u8 needs { Driver, Mac, std.Unsafe, std.sys.Fs, std.sys.Stdio } {
+priv fn run(mode: Mode) -> u8 needs { Driver, Platform, std.Unsafe, std.sys.Fs, std.sys.Stdio } {
     let .Some(ctx) = Driver.context(1, std.mem.size_of<Agent>()) else { return 5 }
     defer Driver.dispose(ctx)
     let a = Agent { mode }
     let file: Option<Ref> = .None
     if mode != .Probe {
         if mode == .Live && !enter_settings() { return 5 }
-        file = Mac.file(c"session", c"r+")
-        if file.is_none() { file = Mac.file(c"session", c"a+") }
+        file = Platform.file(c"session", c"r+")
+        if file.is_none() { file = Platform.file(c"session", c"a+") }
         let .Some(f) = file else { return 5 }
-        a.status_fd = Mac.fd(f)
+        a.status_fd = Platform.fd(f)
         if !own_session(a.status_fd) {
-            let _ = Mac.close_file(f)
+            let _ = Platform.close_file(f)
             return 0
         }
     }
-    defer { if file is .Some(f) { let _ = Mac.close_file(f) } }
-    if mode == .Live && !Mac.allowed() {
+    defer { if file is .Some(f) { let _ = Platform.close_file(f) } }
+    if mode == .Live && !Platform.allowed() {
         status(a.status_fd, .Denied)
         // A login item must stay silent and avoid launchd restarts on denial.
         return 0
@@ -203,25 +205,26 @@ priv fn run(mode: Mode) -> u8 needs { Driver, Mac, std.Unsafe, std.sys.Fs, std.s
     let control: [i32; 2] = [-1, -1]
     let _ = Driver.notify(c"local.mxmap.stop", 30, mut control)
     let _ = Driver.notify(c"local.mxmap.reload", 31, mut control[1..2])
-    defer { for t in control { if t >= 0 { let _ = Mac.cancel(t) } } }
+    defer { for t in control { if t >= 0 { let _ = Platform.cancel(t) } } }
     serve(ctx, mode)
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Mac, Driver, std.Unsafe } {
+    provide { std.sys.Host, Platform, Driver, std.Unsafe } {
         let args = std.os.args()
+        if std.os.target() is .Windows { return windows_main(args) }
         if args.is_empty() { return run(.Live) }
         if args.len() == 1 {
             if args[0] == "--probe" { return run(.Probe) }
             if args[0] == "--idle-test" { return run(.Idle) }
             if args[0] == "--check-access" {
                 // Installation diagnostics only. Never request access or open a device.
-                let granted = Mac.allowed()
+                let granted = Platform.allowed()
                 std.sys.Stdio.eprintln(if granted { "Allowed" } else { "Approval required" })
                 return if granted { 0 } else { 1 }
             }
             if args[0] == "--request-access" {
-                if !Mac.allowed() { let _ = Mac.request_access() }
+                if !Platform.allowed() { let _ = Platform.request_access() }
                 return run(.Live)
             }
             if args[0].starts_with("-psn_") { return run(.Live) }

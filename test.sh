@@ -14,7 +14,7 @@ case "$#:${1:-}" in
         metal=$(swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() != nil)')
         if [ "$metal" = false ]; then
             render=false
-            set -- "$@" --skip-tag metal
+            set -- "$@" --skip-tag gpu
             echo "No Metal device. Skipping native rendering on this runner."
         fi
         ;;

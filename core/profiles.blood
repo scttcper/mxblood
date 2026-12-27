@@ -118,9 +118,10 @@ pub fn resolved(p: Profiles) -> [[u8; 9]; 2] {
     out
 }
 
-pub fn load_mappings(last: [[u8; 9]; 2] = [defaults(); 2]) -> [[u8; 9]; 2] needs { std.sys.Fs } {
-    let stored = read_profiles("profiles") catch { std.Malformed { .. } => return last }
+pub fn load_mappings(last: [[u8; 9]; 2] = [defaults(); 2], directory: str = "") -> [[u8; 9]; 2] needs { std.sys.Fs } {
+    let prefix = if directory.is_empty() { "" } else { "$directory/" }
+    let stored = read_profiles("${prefix}profiles") catch { std.Malformed { .. } => return last }
     if stored is .Some(p) { return resolved(p) }
-    let shared = read_legacy("profile") catch { std.Malformed { .. } => return last }
+    let shared = read_legacy("${prefix}profile") catch { std.Malformed { .. } => return last }
     [shared, shared]
 }

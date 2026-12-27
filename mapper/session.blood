@@ -19,6 +19,7 @@ priv struct Mouse {
     failed: bool = false
     expires: f64 = 0.0
     state: [i64; 8] = [0; 8]
+    motion_to_skip: u8 = 0
     battery: u8 = 0
     charge: u8 = 0
     legacy: bool = false
@@ -31,14 +32,15 @@ priv struct Agent {
     mappings: [[u8; 9]; 2] = [[0; 9]; 2]
     state: RunState = .Running
     reload: bool = false
+    input_blocked: bool = false
     status_fd: i32 = -1
     devices_token: i32 = -1
 }
 
-priv fn status(fd: i32, value: mxmap.Report) needs { Mac } {
+priv fn status(fd: i32, value: mxmap.Report) needs { Platform } {
     let text = mxmap.report_text(value)
-    if fd >= 0 && Mac.write_at(fd, text, 0) == text.len().to_i64() {
-        let _ = Mac.truncate(fd, text.len().to_i64())
+    if fd >= 0 && Platform.write_at(fd, text, 0) == text.len().to_i64() {
+        let _ = Platform.truncate(fd, text.len().to_i64())
     }
 }
 
@@ -49,7 +51,7 @@ priv fn pending(a: Agent) -> bool {
     false
 }
 
-priv fn refresh(a: Agent) needs { Mac } {
+priv fn refresh(a: Agent) needs { Platform } {
     let connected: u64 = 0
     let failed = false
     let devices: u64 = 0
@@ -60,27 +62,38 @@ priv fn refresh(a: Agent) needs { Mac } {
             devices = mxmap.with_device(devices, d.model, d.charge)
         }
     }
-    if a.devices_token >= 0 { let _ = Mac.publish(a.devices_token, devices | mxmap.PROFILE_SUPPORT) }
-    if connected == 2 { status(a.status_fd, .TwoConnected) }
-    else if connected == 1 { status(a.status_fd, .Connected) }
-    else if failed { status(a.status_fd, .DeviceFailed) }
-    else if pending(a) { status(a.status_fd, .Connecting) }
-    else { status(a.status_fd, .Waiting) }
+    let report: mxmap.Report = if connected == 2 { .TwoConnected }
+        else if connected == 1 { .Connected }
+        else if failed { .DeviceFailed }
+        else if pending(a) { .Connecting }
+        else { .Waiting }
+    if std.os.target() is .Windows {
+        let blocked: u64 = if a.input_blocked { mxmap.WINDOWS_BLOCKED } else { 0 }
+        Platform.win_status(mxmap.windows_status(report, devices) | blocked)
+    } else {
+        if a.devices_token >= 0 { let _ = Platform.publish(a.devices_token, devices | mxmap.PROFILE_SUPPORT) }
+        status(a.status_fd, report)
+    }
 }
 
-priv fn send(d: Mouse, slot: u8, enable: bool) -> bool needs { Mac } {
+priv fn output(d: Mouse, packet: [u8]) -> bool needs { Platform } {
+    if std.os.target() is .Windows { return Platform.win_send(d.device.raw, packet) }
+    Platform.send(d.device, 1, 17, packet) == 0
+}
+
+priv fn send(d: Mouse, slot: u8, enable: bool) -> bool needs { Platform } {
     let report: [u8; 20] = [0; 20]
-    mxmap.request(d.feature, slot, enable, mut report) && Mac.send(d.device, 1, 17, report) == 0
+    mxmap.request(d.feature, slot, enable, mut report) && output(d, report)
 }
 
-priv fn restore(d: Mouse, actions: [u8], mode: Mode) needs { Mac } {
+priv fn restore(d: Mouse, actions: [u8], mode: Mode) needs { Platform } {
     if mode != .Live || d.feature == 0 { return }
     for i in 0..5 {
         if i == 4 || actions[i] != 0 { let _ = send(d, i.to_u8(), false) }
     }
 }
 
-priv fn reject(mut d: Mouse, actions: [u8], mode: Mode) needs { Mac } {
+priv fn reject(mut d: Mouse, actions: [u8], mode: Mode) needs { Platform } {
     restore(d, actions, mode)
     d.feature = 0
     d.failed = true
@@ -102,13 +115,13 @@ priv fn advance_setup(mut d: Mouse, actions: [u8], reply: u8, now: f64) {
     d.expires = now + REPLY_TIMEOUT
 }
 
-priv fn discover(mut d: Mouse, now: f64) needs { Mac } {
+priv fn discover(mut d: Mouse, now: f64) needs { Platform } {
     d.attempts += 1
     d.expires = now + REPLY_TIMEOUT
     if !send(d, 0, false) && d.attempts == DISCOVERY_LIMIT { d.failed = true }
 }
 
-priv fn begin(mut d: Mouse) needs { Mac } {
+priv fn begin(mut d: Mouse) needs { Platform } {
     d = Mouse { device: d.device, model: d.model }
     discover(mut d, now_seconds())
 }
@@ -119,7 +132,7 @@ priv fn can_retry(d: Mouse) -> bool {
 
 // Read-only battery queries use a separate HID++ software ID (10).
 // Never prevent button mapping when a device lacks battery telemetry.
-priv fn battery_request(d: Mouse) needs { Mac } {
+priv fn battery_request(d: Mouse) needs { Platform } {
     let packet: [u8; 20] = [0; 20]
     packet[0] = 17
     packet[1] = 255
@@ -129,10 +142,10 @@ priv fn battery_request(d: Mouse) needs { Mac } {
         packet[4] = 16
         packet[5] = if d.legacy { 0 } else { 4 }
     } else if !d.legacy { packet[3] = 26 }
-    let _ = Mac.send(d.device, 1, 17, packet)
+    let _ = output(d, packet)
 }
 
-priv fn battery_reply(mut d: Mouse, b: [u8]) -> bool needs { Mac } {
+priv fn battery_reply(mut d: Mouse, b: [u8]) -> bool needs { Platform } {
     if d.battery == 0 && b[2] == 0 && b[3] == 10 {
         if b[4] == 0 && d.legacy { return false }
         d.battery = b[4]

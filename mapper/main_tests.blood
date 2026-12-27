@@ -3,7 +3,7 @@ namespace mapper
 // Empty notification tokens and .Idle keep the tests local. No manager opens
 // and no output reports, access requests or shortcuts leave the process.
 test "idle waits have no timer and stop at the earliest setup or probe deadline" {
-    provide { Mac } {
+    provide { Platform } {
         let a = Agent { mode: .Idle }
         assert next_wait(mut a, 20.0, 0.0) == 0.0
         assert next_wait(mut a, 20.0, 3.0) == 3.0
@@ -48,7 +48,7 @@ test "discovery retries stop at the limit or on the first HID response" {
 }
 
 test "a software-only edit keeps both active devices and battery readings" {
-    provide { Mac } {
+    provide { Platform } {
         let a = Agent { mode: .Idle, mappings: [mxmap.defaults(); 2] }
         a.devices[0] = Mouse { model: 3, ready: true, feature: 8, charge: 48 }
         a.devices[1] = Mouse { model: 4, ready: true, feature: 9, charge: 55 }
@@ -65,7 +65,7 @@ test "a software-only edit keeps both active devices and battery readings" {
 // This budget covers application of a parsed profile. File I/O and the
 // operating system's event queue are measured separately.
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
-priv fn replay_edits(mut a: Agent, count: u64) -> u64 needs { Mac } {
+priv fn replay_edits(mut a: Agent, count: u64) -> u64 needs { Platform } {
     let applied: u64 = 0
     for i in 0..count {
         let next = a.mappings
@@ -79,7 +79,7 @@ priv fn replay_edits(mut a: Agent, count: u64) -> u64 needs { Mac } {
 }
 
 test "ten thousand shortcut swaps need no Blood heap allocations, buffer copies or timers" {
-    provide { Mac } {
+    provide { Platform } {
         let a = Agent { mode: .Idle, mappings: [mxmap.defaults(); 2] }
         a.devices[0] = Mouse { model: 4, ready: true, feature: 9, charge: 55 }
         a.devices[0].state[0] = 1
@@ -89,7 +89,7 @@ test "ten thousand shortcut swaps need no Blood heap allocations, buffer copies 
 }
 
 test "switching an offline mouse never resets the connected mouse or its gesture" {
-    provide { Mac } {
+    provide { Platform } {
         let a = Agent { mode: .Idle, mappings: [mxmap.defaults(); 2] }
         a.devices[0] = Mouse { model: 4, ready: true, feature: 9, charge: 55 }
         a.devices[0].state[4] = 1
@@ -105,7 +105,7 @@ test "switching an offline mouse never resets the connected mouse or its gesture
 }
 
 test "switching one profile mid-press suppresses only its release in reverse attachment order" {
-    provide { Mac } {
+    provide { Platform } {
         let a = Agent { mode: .Idle, mappings: [mxmap.defaults(); 2] }
         a.devices[0] = Mouse { model: 4, ready: true, feature: 9 }
         a.devices[1] = Mouse { model: 3, ready: true, feature: 8 }

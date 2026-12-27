@@ -1,0 +1,90 @@
+namespace mxmap
+
+// MXP1 stores action IDs, not key codes. Keep the Windows shortcut and
+// its inspector label together. The helper sends the modifiers in order.
+@derive(Eq)
+pub struct WindowsKey {
+    first: u16 = 0
+    second: u16 = 0
+    key: u16 = 0
+    hint: str = ""
+}
+
+pub fn windows_key(action: u8) -> WindowsKey {
+    // VK_LWIN, VK_CONTROL, VK_MENU and VK_SHIFT.
+    let win: u16 = 0x5b
+    let ctrl: u16 = 0x11
+    let alt: u16 = 0x12
+    let shift: u16 = 0x10
+    match action {
+        1 => WindowsKey { first: alt, key: 0x25, hint: "Alt+←" }
+        2 => WindowsKey { first: alt, key: 0x27, hint: "Alt+→" }
+        3 => WindowsKey { first: win, key: 9, hint: "Win+Tab" }
+        4 => WindowsKey { first: win, key: 0x44, hint: "Win+D" }
+        5 => WindowsKey { first: win, second: ctrl, key: 0x25, hint: "Win+Ctrl+←" }
+        6 => WindowsKey { first: win, second: ctrl, key: 0x27, hint: "Win+Ctrl+→" }
+        7 => WindowsKey { first: ctrl, key: 0x43, hint: "Ctrl+C" }
+        8 => WindowsKey { first: ctrl, key: 0x56, hint: "Ctrl+V" }
+        9 => WindowsKey { first: alt, key: 0x73, hint: "Alt+F4" }
+        10 => WindowsKey { first: ctrl, key: 0x54, hint: "Ctrl+T" }
+        11 => WindowsKey { first: alt, key: 9, hint: "Alt+Tab" }
+        12 => WindowsKey { first: ctrl, key: 0x5a, hint: "Ctrl+Z" }
+        13 => WindowsKey { first: win, key: 0x53, hint: "Win+S" }
+        14 => WindowsKey { first: ctrl, second: shift, key: 9, hint: "Ctrl+Shift+Tab" }
+        15 => WindowsKey { first: ctrl, key: 9, hint: "Ctrl+Tab" }
+        _ => WindowsKey {}
+    }
+}
+
+test "Windows shortcuts cover every key action and leave mouse events separate" {
+    for id in 1..16 {
+        let k = windows_key(id.to_u8())
+        assert k.first != 0 && k.key != 0 && !k.hint.is_empty()
+        for other in 1..id { assert windows_key(other.to_u8()).hint != k.hint }
+    }
+    for id in [0u8, 16, 17, 255] { assert windows_key(id).key == 0 }
+    assert windows_key(5) == WindowsKey { first: 91, second: 17, key: 37, hint: "Win+Ctrl+←" }
+    assert windows_key(14).second == 16
+}
+
+// Bit 16 is the shared profile capability. Bit 17 reports the last
+// Windows input failure until a shortcut succeeds in another window.
+pub const WINDOWS_BLOCKED: u64 = 131072
+
+// Atomic status shared by the helper and editor. A missing mapping is
+// distinct from a running helper which hasn't discovered a device yet.
+pub fn windows_status(report: Report, devices: u64) -> u64 {
+    let code: u64 = match report {
+        .Waiting => 1
+        .Connecting => 2
+        .Connected => 3
+        .TwoConnected => 4
+        .DeviceFailed => 5
+        .HidFailed => 6
+        .Denied => 7
+        _ => 0
+    }
+    (code << 32) | PROFILE_SUPPORT | (devices & 65535)
+}
+
+pub fn windows_report(word: u64) -> Report {
+    match word >> 32 {
+        1 => .Waiting
+        2 => .Connecting
+        3 => .Connected
+        4 => .TwoConnected
+        5 => .DeviceFailed
+        6 => .HidFailed
+        7 => .Denied
+        _ => .Stopped
+    }
+}
+
+test "Windows helper status retains both device bytes and distinguishes a stopped process" {
+    assert windows_report(0) == .Stopped
+    let devices = with_device(with_device(0, 4, 55), 3, 80)
+    for report in [Report.Waiting, .Connecting, .Connected, .TwoConnected, .DeviceFailed, .HidFailed, .Denied] {
+        let word = windows_status(report, devices)
+        assert windows_report(word) == report && (word & 0xffffffff) == devices + PROFILE_SUPPORT
+    }
+}

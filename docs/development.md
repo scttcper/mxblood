@@ -1,12 +1,14 @@
 # Developing MXBlood
 
+For Windows, see [Building and testing on Windows](windows.md#build-from-source). The shell commands below target macOS.
+
 The [README](../README.md) covers installation and shortcut access. Use `./scripts/setup.sh` to prepare a development checkout without installing the app. The installer runs setup automatically for a fresh build. For direct compiler commands, use `export PATH="$PWD/.tools:$PATH"` from the repository root.
 
 | Package | Responsibility |
 | --- | --- |
 | [core](../core/) | Bluetooth products, HID++ reports, gesture detection and profile storage |
-| [mapper](../mapper/) | Background login helper, IOKit device callbacks and Core Graphics keyboard events |
-| [editor](../editor/) | Blood UI, AppKit menus, device inventory and login settings |
+| [mapper](../mapper/) | Background helper, IOKit or Windows HID, Core Graphics or SendInput |
+| [editor](../editor/) | Blood UI, platform menus, device inventory and login settings |
 | [compat](../compat/) | Separate command-line tool for checking a recorded control table offline |
 
 ## Build and update

@@ -64,6 +64,10 @@ priv fn shortcuts_enabled(s: State) -> bool {
 }
 
 priv fn guide_access(s: State, mut v: ui.View<Msg>) {
+    if std.os.target() is .Windows {
+        windows_access(s, mut v)
+        return
+    }
     let granted = shortcuts_enabled(s)
     let denied = s.report == .Denied
     let paused = !s.active && !needs_setup(s)

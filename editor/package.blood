@@ -1,8 +1,10 @@
 Package {
     name: "editor"
     entry: "editor.main"
+    windows: Windows { icon: "MXBlood.ico", product: "MXBlood", description: "MXBlood" }
     ffi: Ffi {
         symbols: [
+            "mx_*",
             "SMAppService", "loginItemServiceWithIdentifier:", "status", "registerAndReturnError:", "unregisterAndReturnError:", "openSystemSettingsLoginItems",
             "NSString", "stringWithUTF8String:", "UTF8String", "NSBundle", "mainBundle", "bundlePath", "objectForInfoDictionaryKey:", "objc_autoreleasePool*",
             "NSProcessInfo", "processInfo", "isOperatingSystemAtLeastVersion:",
@@ -21,6 +23,11 @@ Package {
             "styleMask", "setStyleMask:", "setTitleVisibility:", "setTitlebarAppearsTransparent:", "setContentSize:",
             "notify_*", "fopen", "fileno", "fclose", "flock"
         ]
+        windows: Link {
+            c_sources: ["windows.c"]
+            libs: ["user32", "advapi32", "shell32", "setupapi", "cfgmgr32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
         macos: Link { frameworks: ["ServiceManagement", "Foundation", "AppKit"] }
     }
     deps: [

@@ -1,20 +1,24 @@
 # MXBlood
 
-Map the buttons and thumb gestures on your Logitech **MX Master 3 or 3S**. MXBlood connects over Bluetooth and runs on Apple silicon Macs with macOS 15 or later.
+Map the buttons and thumb gestures on your Logitech **MX Master 3 or 3S**. MXBlood connects over Bluetooth on Apple silicon Macs with macOS 15 or later and on [Windows 10/11 x64](docs/windows.md) (preview).
 
 | Overview | Mouse details |
 | :---: | :---: |
 | [![Devices showing an MX Master 3S at 55% and an offline MX Master 3](docs/images/overview.png)](docs/images/overview.png) | [![MX Master 3S diagram with five thumb gestures and their assigned actions](docs/images/mouse-details.png)](docs/images/mouse-details.png) |
 
-- **[About 2 MB of RAM when idle.](docs/development.md#memory)** Start at login and keep your shortcuts active with the editor closed.
-- **Map a button by clicking it on the mouse diagram.** Give the thumb button a click and four swipes. Edits save immediately. Press ⌘Z to undo.
+- **[About 2 MB of RAM when idle on macOS.](docs/development.md#memory)** Start at login and keep your shortcuts active with the editor closed.
+- **Map a button by clicking it on the mouse diagram.** Give the thumb button a click and four swipes. Edits save immediately. Press ⌘Z on Mac or Ctrl+Z on Windows to undo.
 - **Switch profiles from Devices.** Choose a saved profile, start fresh or duplicate your current shortcuts. You can even edit a mouse while it’s offline.
 
 Built with [Blood](https://blood-lang.org/) and [Blood UI](https://github.com/anomalyco/blood/tree/HEAD/pkg/ui). No account, menu bar item or network service.
 
 ## Install
 
-### From source
+### Windows preview
+
+Extract the entire Windows ZIP and open **MXBlood.exe**. Choose **Enable shortcuts** to start the background helper. **Start at login** is optional. To build the ZIP from source, run `pwsh -File .\build.ps1` with LLVM and the Visual Studio C++ tools installed. See [Windows setup, shortcuts and troubleshooting](docs/windows.md).
+
+### macOS from source
 
 Until the first signed release, use a local build. Install Apple’s Command Line Tools, then run this in the project folder.
 
@@ -24,11 +28,11 @@ Until the first signed release, use a local build. Install Apple’s Command Lin
 
 The installer builds MXBlood and installs it in **Applications**. If the [pinned Blood compiler](workspace.blood) is missing, the installer downloads it into `.tools/` and [checks its SHA-256 digest](scripts/blood.sha256). Open **MXBlood** there. A fresh install won’t launch the app or request access. [Updating an existing copy?](docs/development.md#build-and-update)
 
-### From a release
+### macOS from a release
 
 When a signed DMG is available on [Releases](https://github.com/scttcper/mxblood/releases), open it, drag **MXBlood** onto **Applications**, eject the disk image and open MXBlood from Applications. Files ending in `-preview.dmg` are local test builds without Apple notarization.
 
-### Set up shortcuts
+### Set up macOS shortcuts
 
 1. Pair your mouse over Bluetooth. Quit any other utility that remaps its buttons.
 2. Choose **Request Access…** in the setup guide. The helper **MXBlood Shortcuts.app** sends the keystrokes. Grant access only if you trust it with broad control of your Mac.
@@ -54,9 +58,9 @@ If **Check Access** still fails after an update and the helper is already enable
 
 ## Customize your mouse
 
-Select a mouse, then click a dot or label on the diagram. Choose the action you want. For example, select **Gesture button → Left** and change **Previous desktop** to **Previous tab**. Press ⌘Z to undo the last edit.
+Select a mouse, then click a dot or label on the diagram. Choose the action you want. For example, select **Gesture button → Left** and change **Previous desktop** to **Previous tab**. Press ⌘Z or Ctrl+Z to undo the last edit.
 
-| Control | Default action |
+| Control | Default action on macOS |
 | --- | --- |
 | Rear and front buttons | Back and forward (⌘[ and ⌘]) |
 | Thumb click or swipe up | Mission Control |
@@ -69,7 +73,7 @@ Hold the thumb button while moving the mouse to swipe. **Use one action for all 
 
 ## Profiles
 
-The active profile appears on each device card and in [list view](docs/images/list.png). Click the profile name to see your choices. A checkmark shows which one is active. In mouse details, press ⌘P to open the same menu.
+The active profile appears on each device card and in [list view](docs/images/list.png). Click the profile name to see your choices. A checkmark shows which one is active. In mouse details, press ⌘P or Ctrl+P to open the same menu.
 
 - **New Profile…** starts with MXBlood’s original shortcuts, even if you’ve edited **Default**.
 - **Duplicate “Work”…** copies Work’s buttons and gestures, including any swipe directions you’ve turned off. You can edit the copy independently.
@@ -78,13 +82,13 @@ Creating a profile switches only the selected model. Choose the same profile on 
 
 You can keep 16 named profiles. Profiles apply across apps, and mice of the same model share a selection. USB receivers, per-app rules and custom key combinations aren’t supported.
 
-## Uninstall
+## Uninstall on macOS
 
 Turn off **Start at login**, pause shortcuts and quit the editor. Move MXBlood from Applications to the Trash and remove **MXBlood Shortcuts** from the privacy pane where you granted access. MXBlood keeps your profiles in `~/Library/Application Support/MXMap/` for a future installation.
 
 ## Development
 
-[Build and test](docs/development.md) · [Update Blood](docs/development.md#updating-blood) · [Check a new mouse](docs/development.md#checking-another-mouse) · [Package a release](docs/releasing.md)
+[Windows](docs/windows.md) · [macOS build and test](docs/development.md) · [Update Blood](docs/development.md#updating-blood) · [Check a new mouse](docs/development.md#checking-another-mouse) · [Package a release](docs/releasing.md)
 
 ## Inspiration and artwork
 

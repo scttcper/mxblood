@@ -2,6 +2,7 @@ Package {
     name: "mapper"
     entry: "mapper.main"
     deps: [Dep { name: "mxmap" }]
+    windows: Windows { product: "MXBlood", description: "MXBlood Shortcuts" }
     ffi: Ffi {
         symbols: [
             "CF*", "kCF*", "IOHID*", "CG*", "mx_*",
@@ -9,6 +10,11 @@ Package {
             "calloc", "free", "fopen", "fileno", "fclose", "flock", "usleep", "pwrite", "ftruncate", "getenv", "chdir",
             "objc_autoreleasePoolPush", "objc_autoreleasePoolPop"
         ]
+        windows: Link {
+            c_sources: ["windows.c"]
+            libs: ["user32", "setupapi", "cfgmgr32", "hid"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
         macos: Link {
             frameworks: ["CoreFoundation", "CoreGraphics", "IOKit"]
             libs: ["objc"]

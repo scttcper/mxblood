@@ -26,7 +26,7 @@ priv fn charge(s: State, mut v: ui.View<Msg>, model: u8) {
     v.row("battery", ui.Box { w: .Hug, align: .Center, gap: 5.0 }) { mut v =>
         text(mut v, "percent", "$value%", 13.0, ui.FACE_MEDIUM, muted())
         let battery = if value >= 88 { "battery.100" } else if value >= 63 { "battery.75" } else if value >= 38 { "battery.50" } else { "battery.25" }
-        symbol(mut v, "battery-icon", battery, 21.0, if value < 15 { warn() } else { muted() })
+        if std.os.target() is .MacOs { symbol(mut v, "battery-icon", battery, 21.0, if value < 15 { warn() } else { muted() }) }
     }
 }
 

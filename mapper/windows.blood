@@ -1,0 +1,174 @@
+namespace mapper
+
+// Win32 owns OVERLAPPED storage until completion. Blood owns discovery,
+// acknowledgements, gestures and mapping changes on one serial event loop.
+priv fn win_attach(mut a: Agent) -> bool needs { Driver, Platform } {
+    let ids: Vec<i32> = []
+    for product in mxmap.products() { ids.push(product.pid) }
+    let attached: [i32; 2] = [0; 2]
+    if !Driver.win_scan(mxmap.LOGITECH, ids, mut attached) { return false }
+    for i in 0..2 {
+        let model = mxmap.model_for_pid(attached[i])
+        if model == 0 || a.devices[i].model != 0 { continue }
+        a.devices[i] = Mouse { model, device: Ref { raw: i + 1 } }
+        begin(mut a.devices[i])
+    }
+    refresh(a)
+    true
+}
+
+priv fn win_detach(mut a: Agent, i: u64) needs { Driver, Platform } {
+    let d = a.devices[i]
+    if mxmap.model_index(d.model) is .Some(index) {
+        restore(d, a.mappings[index], a.mode)
+    }
+    Driver.win_drop(i + 1)
+    a.devices[i] = Mouse {}
+}
+
+// A stationary thumb click on Windows can begin with a burst of up to
+// four raw XY reports, even one large enough to trigger a desktop switch.
+// Discard only these initial deltas. Button edges never have to wait.
+priv fn win_input(mut d: Mouse, b: [u8], actions: [u8]) -> u64 {
+    if b.len() != 20 || b[0] != 17 || b[2] != d.feature { return 0 }
+    if b[3] == 16 && d.motion_to_skip > 0 {
+        d.motion_to_skip -= 1
+        return 0
+    }
+    let held = d.state[4] != 0
+    let batch = mxmap.input(d.feature, b, mut d.state, actions)
+    if !held && d.state[4] != 0 { d.motion_to_skip = 4 }
+    batch
+}
+
+priv fn win_timeout(seconds: f64) -> u32 {
+    if seconds <= 0.0 { return 0xffffffff }
+    (seconds * 1000.0).to_u32() + 1
+}
+
+priv fn win_run(mode: Mode) -> u8 needs { Driver, Platform, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let directory = if mode == .Live { mxmap.settings_path() } else { "" }
+    if mode == .Live && directory.is_empty() { return 5 }
+    let result = Driver.win_open(mode == .Idle, mode == .Probe)
+    if result != 0 { return if result == 1 && mode != .Probe { 0 } else { 3 } }
+    defer Driver.win_close()
+    let a = Agent { mode }
+    if mode == .Live { a.mappings = mxmap.load_mappings([mxmap.defaults(); 2], directory) }
+    let retry: f64 = 0.0
+    let rescan = mode != .Idle
+    let end = now_seconds() + 4.0
+    let packet: [u8; 20] = [0; 20]
+    let exit_code: u8 = 0
+    refresh(a)
+    while a.state == .Running {
+        let now = now_seconds()
+        if mode == .Probe && now >= end { break }
+        if retry != 0.0 && now >= retry {
+            for i in 0..2 { if a.devices[i].failed { win_detach(mut a, i) } }
+            rescan = true
+            retry = 0.0
+        }
+        if rescan {
+            rescan = false
+            if !win_attach(mut a) {
+                Platform.win_status(mxmap.windows_status(.HidFailed, 0))
+                if mode == .Probe { exit_code = 3; break }
+                retry = now + 10.0
+            }
+        }
+        if a.reload && !pending(a) {
+            a.reload = false
+            reload_mappings(mut a, mxmap.load_mappings(a.mappings, directory))
+        }
+        let wait = next_wait(mut a, now, if mode == .Probe { end - now } else { 0.0 })
+        if a.reload && !pending(a) { continue }
+        if mode == .Live {
+            for d in a.devices {
+                if d.failed && retry == 0.0 { retry = now + 15.0 }
+            }
+            if retry > now && (wait == 0.0 || retry - now < wait) { wait = retry - now }
+        }
+        // 1/2 and 6/7 are per-slot read and disconnect events. The
+        // remaining notifications apply to the whole Windows session.
+        let event = Driver.win_wait(win_timeout(wait), mut packet)
+        match event {
+            0 => {}
+            1 | 2 => {
+                let i = (event - 1).to_u64()
+                if packet[0] == 17 { handle(mut a, i, packet) }
+                else if packet[0] == 16 { handle(mut a, i, packet[0..7]) }
+            }
+            3 => break
+            4 => { if mode == .Live { a.reload = true } }
+            5 => rescan = mode != .Idle
+            6 | 7 => {
+                win_detach(mut a, (event - 6).to_u64())
+                refresh(a)
+                if mode == .Live { retry = now_seconds() + 2.0 }
+            }
+            8 => {
+                for i in 0..2 { win_detach(mut a, i) }
+                rescan = mode != .Idle
+            }
+            _ => { exit_code = 3; break }
+        }
+    }
+    let found = false
+    for i in 0..2 {
+        let d = a.devices[i]
+        if mode == .Probe && d.ready {
+            found = true
+            std.sys.Stdio.eprintln("${mxmap.name(d.model)} · feature ${d.feature} · battery ${d.charge}")
+        }
+        win_detach(mut a, i)
+    }
+    if exit_code != 0 { return exit_code }
+    if mode == .Probe && !found { return 4 }
+    0
+}
+
+priv fn windows_main(args: Vec<str>) -> u8 needs { Driver, Platform, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    if args.is_empty() { return win_run(.Live) }
+    if args.len() != 1 { return 64 }
+    match args[0] {
+        "--probe" => win_run(.Probe)
+        "--idle-test" => win_run(.Idle)
+        "--status-test" => Driver.win_test(0).to_u8()
+        "--stop-test" => Driver.win_test(1).to_u8()
+        _ => 64
+    }
+}
+
+@target(os: "windows")
+test "Windows waits indefinitely only without deadlines" {
+    assert win_timeout(0.0) == 0xffffffff
+    assert win_timeout(0.0001) == 1 && win_timeout(4.0) == 4001
+}
+
+@target(os: "windows")
+test "each thumb press ignores initial motion and a sustained swipe fires once" {
+    let d = Mouse { feature: 9 }
+    let actions = mxmap.defaults()
+    let down: [u8; 20] = [0; 20]
+    down[0] = 17
+    down[2] = 9
+    let up = down
+    down[5] = 195
+    let motion = up
+    motion[3] = 16
+    motion[5] = 175
+    for count in 0..5 {
+        assert win_input(mut d, down, actions) == 0
+        for _ in 0..count { assert win_input(mut d, motion, actions) == 0 }
+        assert win_input(mut d, up, actions) == 3
+        assert win_input(mut d, up, actions) == 0
+    }
+    assert win_input(mut d, down, actions) == 0
+    for _ in 0..4 { assert win_input(mut d, motion, actions) == 0 }
+    assert win_input(mut d, down, actions) == 0
+    motion[5] = 24
+    assert win_input(mut d, motion, actions) == 0
+    assert win_input(mut d, motion, actions) == 6
+    assert win_input(mut d, motion, actions) == 0
+    assert win_input(mut d, up, actions) == 0
+}

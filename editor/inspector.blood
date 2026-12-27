@@ -78,6 +78,7 @@ priv fn option_button(mut v: ui.View<Msg>, key: str, title: str, msg: Msg) {
 }
 
 priv fn key_hint(action: u8) -> str {
+    if std.os.target() is .Windows { return mxmap.windows_key(action).hint }
     match action {
         1 => "⌘["
         2 => "⌘]"

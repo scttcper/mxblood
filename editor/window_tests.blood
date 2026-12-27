@@ -1,6 +1,6 @@
 namespace editor
 
-// Feed logical clicks to the private inbox of an offscreen Metal window.
+// Feed logical clicks to the private inbox of an offscreen window.
 // They never enter the system event stream or interact with the live mapper.
 priv fn native_click(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut state: State, x: i32, y: i32) -> Option<Msg> needs { ui.WindowHost } {
     let frame = scene.step_host_with(state, mut sh, draw)
@@ -17,8 +17,7 @@ priv fn native_click(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut state: Sta
     .Some(msg)
 }
 
-@target(os: "macos")
-@tag("metal")
+@tag("gpu")
 test "a native offscreen window can edit, save, undo and return to Devices" {
     provide { ui.WindowHost, std.sys.MemFs, std.sys.SystemProcess, System, Session } {
         let sh = ui.Window.open(1100.0, 690.0, "MXBlood test", .Light, .Headless {})
@@ -77,8 +76,7 @@ test "setup copies the exact installed app path and leaves the pasteboard alone 
 
 // Check the frame that is visible *during* the drag, before the normal draw
 // loop runs again. A queued resize alone repaints only after AppKit returns.
-@target(os: "macos")
-@tag("metal")
+@tag("gpu")
 test "live resize fills the new window before the next editor frame" {
     provide { ui.WindowHost } {
         let sh = ui.Window.open(1100.0, 650.0, "Resize test", .Light, .Headless {})
@@ -109,7 +107,7 @@ priv extern service BackingTest {
 }
 
 @target(os: "macos")
-@tag("metal")
+@tag("gpu")
 test "AppKit and the opaque resize backing match the editor canvas" {
     provide { ui.WindowHost, System, BackingTest } {
         let pool = System.pool()
@@ -140,8 +138,7 @@ test "AppKit and the opaque resize backing match the editor canvas" {
     }
 }
 
-@target(os: "macos")
-@tag("metal")
+@tag("gpu")
 test "cold native text measurements keep long profile names on one line" {
     provide { ui.WindowHost } {
         let sh = ui.Window.open(970.0, 620.0, "Profile test", .Light, .Headless {})

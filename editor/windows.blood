@@ -1,0 +1,87 @@
+namespace editor
+
+// PnP presence is for offline editing only. The helper independently
+// verifies the Bluetooth parent and HID collection before sending reports.
+priv fn windows_inventory() -> Option<Inventory> needs { System } {
+    let found = Inventory {}
+    for product in mxmap.products() {
+        let state = System.win_inventory(mxmap.LOGITECH, product.pid)
+        if state < 0 { return .None }
+        let bit = mxmap.model_bit(product.model)
+        if state > 0 { found.known |= bit }
+        if state == 2 { found.connected |= bit }
+    }
+    .Some(found)
+}
+
+priv fn windows_access(s: State, mut v: ui.View<Msg>) {
+    let ready = shortcuts_enabled(s)
+    let failed = mxmap.failed(s.report)
+    let title = if ready { "Shortcuts enabled" }
+        else if failed { "Check the connection" } else { "Enable shortcuts" }
+    v.col("access", ui.Box { gap: 6.0 }) { mut v =>
+        guide_step(mut v, "2", ready, title)
+        v.col("details", step_details()) { mut v =>
+            let note = if ready { "Your shortcuts stay active when you close this window." }
+                else if failed { "Quit other mouse utilities, then reconnect your mouse." }
+                else { "MXBlood Shortcuts runs in the background and sends keystrokes for your mouse. Quit other remapping apps first." }
+            text(mut v, "detail", note, 14.0, ui.FACE_REGULAR, muted())
+            v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                if s.pending is .Some(change) { text(mut v, "checking", change_note(change), 14.0, ui.FACE_MEDIUM, muted()) }
+                else if s.active { button(mut v, "pause", "pause.fill", "Pause shortcuts", false, .Shortcuts(.Pause)) }
+                else { button(mut v, "enable", "play.fill", "Enable shortcuts", true, .Shortcuts(.Enable)) }
+            }
+        }
+    }
+}
+
+// Zero means the native menu was dismissed. Negative tags are commands,
+// positive tags are one-based profile IDs.
+priv fn windows_profiles(mut s: State, model: u8, r: ui.Rect) needs { System, Session, std.sys.Fs } {
+    let menu = System.win_menu()
+    if menu == 0 { s.error = "Couldn’t open the profile menu."; return }
+    let active = mxmap.active_id(s.profiles, model)
+    for i in 0..s.profiles.count.to_u64() {
+        if mxmap.can_select(s.profiles, model, i) {
+            System.win_add(menu, (i + 1).to_i32(), profile_title(s.profiles, i), i == active)
+        }
+    }
+    System.win_add(menu, 0, "", false)
+    System.win_add(menu, ADD_PROFILE.to_i32(), "New Profile…", false)
+    System.win_add(menu, DUPLICATE_PROFILE.to_i32(), "Duplicate Profile…", false)
+    if active >= mxmap.FIRST_NAMED {
+        System.win_add(menu, 0, "", false)
+        System.win_add(menu, RENAME_PROFILE.to_i32(), "Rename Profile…", false)
+        System.win_add(menu, DELETE_PROFILE.to_i32(), "Delete Profile…", false)
+    }
+    let tag = System.win_popup(menu, r.x, r.y + r.h + 4.0).to_i64()
+    if tag != 0 { profile_command(mut s, model, if tag > 0 { tag - 1 } else { tag }) }
+}
+
+// Blood UI maps a subset of SF symbol names to Segoe Fluent Icons.
+priv fn windows_symbol(name: str) -> str {
+    match name {
+        "square.grid.2x2" => "rectangle.split.2x1.fill"
+        "arrow.up.forward" => "arrow.up.right.square"
+        "exclamationmark.circle" => "exclamationmark.triangle"
+        "play" => "play.fill"
+        "pause" => "pause.fill"
+        "power" => "bolt"
+        "circle.circle" => "hand.tap"
+        "chevron.up.chevron.down" => "chevron.down"
+        "arrow.left.circle" | "rectangle.leftthird.inset.filled" => "arrow.left"
+        "arrow.right.circle" | "rectangle.rightthird.inset.filled" => "arrow.right"
+        "rectangle.3.group" => "macwindow"
+        "square.3.layers.3d" => "display"
+        "xmark.rectangle" => "xmark"
+        "plus.rectangle" => "plus"
+        "rectangle.2.swap" => "arrow.triangle.2.circlepath"
+        "chevron.left.square" => "chevron.left"
+        "chevron.right.square" => "chevron.right"
+        "arrow.left.and.right" => "computermouse"
+        "arrow.up.arrow.down" => "arrow.up.and.down"
+        "arrow.up.and.down.and.arrow.left.and.right" => "hand.tap"
+        "nosign" => "minus.circle"
+        _ => name.clone()
+    }
+}

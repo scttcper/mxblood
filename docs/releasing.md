@@ -55,7 +55,15 @@ This submits the signed DMG to Apple. The finished files go in `build/release/`.
 
 ## Updating an installed copy
 
-These steps cover a signed DMG. The [local installer](development.md#build-and-update) handles the login item automatically when replacing the helper.
+To update an existing Developer ID installation from this checkout, quit the editor, mount the signed DMG and run
+
+```sh
+./install.sh --update-from /Volumes/MXBlood/MXBlood.app
+```
+
+The installer checks both signing identities against the installed app and helper, then [restores the login item](development.md#build-and-update) if the helper changes. Eject the DMG when the command finishes. If macOS asks for shortcut access, open **MXBlood → Setup Guide**.
+
+For a manual update using Finder, follow these steps.
 
 1. In the current app, turn off **Start at login** and pause shortcuts if they are running. Quit the editor.
 2. Open the signed DMG, drag **MXBlood** to **Applications**, replace the existing copy and eject the image. Open the app from Applications.

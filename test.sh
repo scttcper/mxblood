@@ -142,6 +142,10 @@ test -x "$binary" && test -x "$login"
 test ! -e "$personal/MXBlood.app"
 test ! -e "$personal/MXMap.app"
 diff -qr "$tmp/release/MXBlood.app" "$app"
+# Signed updates only apply to an existing Developer ID installation.
+if install_test --update-from "$tmp/release/MXBlood.app" >unsigned.log 2>&1; then exit 1; fi
+grep -q 'requires a Developer ID installation' unsigned.log
+diff -qr "$tmp/release/MXBlood.app" "$app"
 before=$(stat -f %i "$login")
 before_editor=$(stat -f %i "$binary")
 install_test >repeat.log

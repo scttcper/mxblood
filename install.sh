@@ -2,10 +2,19 @@
 # Install one canonical copy. Only a helper replacement can interrupt shortcuts.
 set -eu
 cd "$(dirname "$0")"
+update_from=
 case "$#:${1:-}" in
     0:|1:--replace-mapper) ;;
+    2:--update-from)
+        case "$2" in
+            /*) update_from=$2 ;;
+            *) echo "Use an absolute path to the signed MXBlood.app." >&2; exit 64 ;;
+        esac
+        set -- --replace-mapper ;;
     1:--help)
         echo 'Usage: ./install.sh [--replace-mapper]'
+        echo '       ./install.sh --update-from /Volumes/MXBlood/MXBlood.app'
+        echo 'Update a Developer ID installation from a signed app, including its helper.'
         echo 'Build and install MXBlood in Applications. Keep an approved helper by default.'
         echo 'Quit the editor before updating. --replace-mapper preserves Start at login and pauses shortcuts during the swap.'
         exit 0 ;;
@@ -46,6 +55,19 @@ mkdir -p "$apps"
 [ -w "$apps" ] || die "The current account needs write access to $apps."
 check_installed() {
     validate "$dest"
+    if [ -n "$update_from" ]; then
+        # Require both incoming executables to satisfy the installed
+        # Developer ID identities before stopping the current helper.
+        for part in . "$helper"; do
+            codesign --display --verbose=3 "$dest/$part" 2>&1 | grep -q '^Authority=Developer ID Application:' ||
+                die "This update requires a Developer ID installation."
+            requirement=$(codesign -dr - "$dest/$part" 2>&1 | sed -n 's/^designated => //p')
+            if [ -z "$requirement" ] || ! codesign --verify --strict -R="$requirement" "$src/$part"; then
+                die "The update does not match the installed signing identity."
+            fi
+        done
+        return 0
+    fi
     for bundle in "$dest" "$dest/$helper"; do
         if ! codesign --display --verbose=3 "$bundle" 2>&1 | grep -qx 'Signature=adhoc'; then
             die "This copy is signed for distribution. Update it using the release DMG."
@@ -53,10 +75,12 @@ check_installed() {
     done
 }
 
-if [ -e "$dest" ]; then check_installed; fi
-if [ ! -f "$archive" ] || ! ./scripts/build-inputs.sh | cmp -s - build/MXBlood.inputs; then
-    ./scripts/setup.sh
-    ./build.sh
+if [ -z "$update_from" ]; then
+    if [ -e "$dest" ]; then check_installed; fi
+    if [ ! -f "$archive" ] || ! ./scripts/build-inputs.sh | cmp -s - build/MXBlood.inputs; then
+        ./scripts/setup.sh
+        ./build.sh
+    fi
 fi
 stage=$(mktemp -d "$apps/.mxblood.XXXXXX")
 src="$stage/MXBlood.app"
@@ -93,11 +117,17 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-ditto -x -k "$archive" "$stage"
+if [ -n "$update_from" ]; then
+    validate "$update_from"
+    ditto "$update_from" "$src"
+else
+    ditto -x -k "$archive" "$stage"
+fi
 validate "$src"
 # A first build can take time. Recheck the destination before making changes.
 test ! -L "$dest" || die "Refusing to replace a symlink at $dest"
 if [ ! -e "$dest" ]; then
+    test -z "$update_from" || die "No installed MXBlood to update."
     mv "$src" "$dest"
     next="Open MXBlood in Applications to finish setup."
 else

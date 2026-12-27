@@ -15,7 +15,7 @@ The [README](../README.md) covers installation and shortcut access. Use `./scrip
 
 `./build.sh` builds the editor and helper with the hardened runtime, applies ad hoc signatures and verifies the nested bundle. The result is `build/MXBlood.zip`. Keeping a second app out of Finder prevents accidentally opening the wrong copy.
 
-For local development builds, quit the editor and run `./install.sh`. It compares a SHA-256 manifest of source, resources, lockfile and build scripts before reusing an archive. You need write access to Applications. For a Developer ID installation, use a [signed release](releasing.md#updating-an-installed-copy). The local installer refuses to overwrite one.
+For local development builds, quit the editor and run `./install.sh`. It compares a SHA-256 manifest of source, resources, lockfile and build scripts before reusing an archive. You need write access to Applications. For a Developer ID installation, use a [signed release](releasing.md#updating-an-installed-copy). The installer refuses to replace a Developer ID app with a local ad hoc build.
 
 The installer targets `/Applications/MXBlood.app`. It skips an identical install and keeps a compatible installed helper in place when updating the editor. This preserves the helper’s signing identity. If the installer finds an old personal copy, disable its login item and quit it before moving or retiring it. Leave the settings directory in place.
 
@@ -25,7 +25,7 @@ To update **both the editor and helper**, quit the editor and run
 ./install.sh --replace-mapper
 ```
 
-Keep your current **Start at login** setting. When the helper changes, the installer pauses active shortcuts, replaces the helper and restores the previous login and pause settings. If macOS reports an enabled login item but fails to start it, the installer refreshes the registration and retries once. A repeated startup failure rolls the update back.
+Keep your current **Start at login** setting. When the helper changes, the installer pauses active shortcuts, replaces the helper and restores the previous login and pause settings. If macOS reports an enabled login item but fails to start it, the installer unregisters just MXBlood and its helper from Launch Services, registers both paths again and retries once. A repeated startup failure rolls the update back.
 
 A changed signature may require your approval. Open **MXBlood → Setup Guide** and choose **Check Access**. If the helper is already enabled but blocked, remove only the old **MXBlood Shortcuts** entry and add the new helper. The installer never grants shortcut access.
 

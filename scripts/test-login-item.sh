@@ -11,7 +11,19 @@ mkdir -p "$HOME/Library/Application Support/MXMap"
 session="$HOME/Library/Application Support/MXMap/session"
 
 sleep() { :; }
-refresh_bundles() { events="$events refresh"; }
+register_bundles() {
+    case "$1" in
+        -u)
+            [ -z "$job" ] && [ "$login_registered" = false ] || exit 1
+            [ "$2" = "$fixture/MXBlood Shortcuts.app" ] && [ "$3" = "$fixture" ] || exit 1
+            events="$events forget"
+            if [ "$outcome" = stale ]; then outcome=ok; fi ;;
+        -f)
+            [ "$2" = "$fixture" ] && [ "$3" = "$fixture/MXBlood Shortcuts.app" ] || exit 1
+            events="$events refresh" ;;
+        *) exit 1 ;;
+    esac
+}
 launchctl() { echo "$job local.mxblood.shortcuts"; }
 lsof() {
     if [ "$running" = true ]; then echo 42; else return 1; fi
@@ -40,7 +52,7 @@ login_command() {
         --login-on)
             events="$events on"
             case "$outcome" in
-                stale) job="- 78"; outcome=ok ;;
+                stale) job="- 78" ;;
                 mismatch) job="43 0"; running=true; outcome=ok ;;
                 broken) job="- 78" ;;
                 pending) return 2 ;;
@@ -73,12 +85,12 @@ expect " pause off resume" true
 
 prepare 1 true stale
 restore_login > "$fixture/stale.log" 2>&1
-expect " pause off refresh on off refresh on" true
+expect " pause off refresh on off forget refresh on" true
 
 # A PID for another executable or session is not a successful start.
 prepare 1 true mismatch
 restore_login > "$fixture/mismatch.log" 2>&1
-expect " pause off refresh on pause off refresh on" true
+expect " pause off refresh on pause off forget refresh on" true
 
 prepare 1 false ok Stopped
 restore_login
@@ -107,8 +119,8 @@ grep -q 'Setup Guide' "$fixture/denied.log"
 # be restored and its login registration started again.
 prepare 1 true broken
 if restore_login > "$fixture/broken.log" 2>&1; then exit 1; fi
-expect " pause off refresh on off refresh on off" false
+expect " pause off refresh on off forget refresh on off" false
 outcome=ok
 restore_login
-expect " pause off refresh on off refresh on off refresh on" true
+expect " pause off refresh on off forget refresh on off refresh on" true
 echo "Passed login item replacement tests."

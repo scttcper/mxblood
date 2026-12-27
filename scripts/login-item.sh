@@ -6,10 +6,20 @@ login_command() {
     "$login_editor" "$1"
 }
 
-refresh_bundles() {
+register_bundles() {
     registrar=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+    [ -x "$registrar" ] || return 0
+    "$registrar" "$@"
+}
+
+refresh_bundles() {
+    # A forced refresh alone can retain the old helper's launch constraint.
+    # Only forget the two paths after the failed job has been removed.
+    if [ "${1:-}" = retry ]; then
+        register_bundles -u "$login_bundle" "$login_app" || echo "Could not clear the old MXBlood registrations." >&2
+    fi
     # Limit the refresh to this installation, including its embedded login item.
-    if [ -x "$registrar" ] && ! "$registrar" -f "$login_app" "$login_bundle"; then
+    if ! register_bundles -f "$login_app" "$login_bundle"; then
         # ServiceManagement can still start a correctly registered bundle.
         echo "Launch Services could not refresh MXBlood. Checking the helper directly." >&2
     fi
@@ -147,7 +157,7 @@ restore_login() {
         suspend_login || return 1
         if [ "$attempt" = first ]; then
             echo "Refreshing the MXBlood login item after a failed start." >&2
-            refresh_bundles
+            refresh_bundles retry
         fi
     done
     return 1

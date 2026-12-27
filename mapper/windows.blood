@@ -26,21 +26,6 @@ priv fn win_detach(mut a: Agent, i: u64) needs { Driver, Platform } {
     a.devices[i] = Mouse {}
 }
 
-// A stationary thumb click on Windows can begin with a burst of up to
-// four raw XY reports, even one large enough to trigger a desktop switch.
-// Discard only these initial deltas. Button edges never have to wait.
-priv fn win_input(mut d: Mouse, b: [u8], actions: [u8]) -> u64 {
-    if b.len() != 20 || b[0] != 17 || b[2] != d.feature { return 0 }
-    if b[3] == 16 && d.motion_to_skip > 0 {
-        d.motion_to_skip -= 1
-        return 0
-    }
-    let held = d.state[4] != 0
-    let batch = mxmap.input(d.feature, b, mut d.state, actions)
-    if !held && d.state[4] != 0 { d.motion_to_skip = 4 }
-    batch
-}
-
 priv fn win_timeout(seconds: f64) -> u32 {
     if seconds <= 0.0 { return 0xffffffff }
     (seconds * 1000.0).to_u32() + 1
@@ -143,32 +128,4 @@ priv fn windows_main(args: Vec<str>) -> u8 needs { Driver, Platform, std.sys.Fs,
 test "Windows waits indefinitely only without deadlines" {
     assert win_timeout(0.0) == 0xffffffff
     assert win_timeout(0.0001) == 1 && win_timeout(4.0) == 4001
-}
-
-@target(os: "windows")
-test "each thumb press ignores initial motion and a sustained swipe fires once" {
-    let d = Mouse { feature: 9 }
-    let actions = mxmap.defaults()
-    let down: [u8; 20] = [0; 20]
-    down[0] = 17
-    down[2] = 9
-    let up = down
-    down[5] = 195
-    let motion = up
-    motion[3] = 16
-    motion[5] = 175
-    for count in 0..5 {
-        assert win_input(mut d, down, actions) == 0
-        for _ in 0..count { assert win_input(mut d, motion, actions) == 0 }
-        assert win_input(mut d, up, actions) == 3
-        assert win_input(mut d, up, actions) == 0
-    }
-    assert win_input(mut d, down, actions) == 0
-    for _ in 0..4 { assert win_input(mut d, motion, actions) == 0 }
-    assert win_input(mut d, down, actions) == 0
-    motion[5] = 24
-    assert win_input(mut d, motion, actions) == 0
-    assert win_input(mut d, motion, actions) == 6
-    assert win_input(mut d, motion, actions) == 0
-    assert win_input(mut d, up, actions) == 0
 }

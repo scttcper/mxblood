@@ -139,3 +139,36 @@ test "revocation stops dispatch and retains the device for native button restora
     a.state = .Paused
     assert !can_post(mut a, true) && a.state == .Paused
 }
+
+test "each thumb press ignores initial motion and a sustained swipe fires once" {
+    let d = Mouse { feature: 9 }
+    let actions = mxmap.defaults()
+    let down: [u8; 20] = [0; 20]
+    down[0] = 17
+    down[2] = 9
+    let up = down
+    down[5] = 195
+    let motion = up
+    motion[3] = 16
+    // First report captured on a Bluetooth MX Master 3S (-506, +30).
+    motion[4] = 254
+    motion[5] = 6
+    motion[7] = 30
+    let skip: u64 = if std.os.target() is .Windows { 4 } else { 1 }
+    for count in 0..(skip + 1) {
+        assert button_input(mut d, down, actions) == 0
+        for _ in 0..count { assert button_input(mut d, motion, actions) == 0 }
+        assert button_input(mut d, up, actions) == 3
+        assert button_input(mut d, up, actions) == 0
+    }
+    assert button_input(mut d, down, actions) == 0
+    for _ in 0..skip { assert button_input(mut d, motion, actions) == 0 }
+    assert button_input(mut d, down, actions) == 0
+    motion[4] = 0
+    motion[5] = 24
+    motion[7] = 0
+    assert button_input(mut d, motion, actions) == 0
+    assert button_input(mut d, motion, actions) == 6
+    assert button_input(mut d, motion, actions) == 0
+    assert button_input(mut d, up, actions) == 0
+}

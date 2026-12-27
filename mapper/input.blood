@@ -59,6 +59,22 @@ priv fn can_post(mut a: Agent, allowed: bool) -> bool {
     allowed
 }
 
+priv fn button_input(mut d: Mouse, b: [u8], actions: [u8]) -> u64 {
+    if b.len() != 20 || b[0] != 17 || b[2] != d.feature { return 0 }
+    if b[3] == 16 && d.motion_to_skip > 0 {
+        d.motion_to_skip -= 1
+        return 0
+    }
+    let held = d.state[4] != 0
+    let batch = mxmap.input(d.feature, b, mut d.state, actions)
+    if !held && d.state[4] != 0 {
+        // On the 3S a single initial XY report can exceed the swipe
+        // threshold on macOS. Windows can send a burst of up to four.
+        d.motion_to_skip = if std.os.target() is .Windows { 4 } else { 1 }
+    }
+    batch
+}
+
 priv fn handle(mut a: Agent, i: u64, b: [u8]) needs { Platform } {
     let d = a.devices[i]
     if a.state != .Running || d.failed { return }
@@ -88,11 +104,7 @@ priv fn handle(mut a: Agent, i: u64, b: [u8]) needs { Platform } {
         a.devices[i] = d
         if changed { refresh(a) }
     } else if a.mode == .Live {
-        let batch = if std.os.target() is .Windows {
-            win_input(mut d, b, actions)
-        } else {
-            mxmap.input(d.feature, b, mut d.state, actions)
-        }
+        let batch = button_input(mut d, b, actions)
         a.devices[i] = d
         if batch == 0 { return }
         if std.os.target() is .Windows {

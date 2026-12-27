@@ -2,9 +2,11 @@
 # Run only in the protected job on an ephemeral GitHub-hosted Mac.
 set -eu
 cd "$(dirname "$0")/.."
-[ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] &&
-    [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [ "${GITHUB_REF_TYPE:-}" = tag ] ||
-    { echo 'Use ./package.sh --release for local signing.' >&2; exit 1; }
+if [ "${GITHUB_ACTIONS:-}" != true ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] ||
+    [ "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ] || [ "${GITHUB_REF_TYPE:-}" != tag ]; then
+    echo 'Use ./package.sh --release for local signing.' >&2
+    exit 1
+fi
 : "${DEVELOPER_ID_P12_BASE64:?Missing Developer ID Application certificate}"
 : "${DEVELOPER_ID_PASSWORD:?Missing certificate password}"
 : "${ASC_KEY_BASE64:?Missing App Store Connect team key}"
@@ -37,7 +39,9 @@ security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password
 unset password
 umask 022
 identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application:/ {print $2}')
-printf '%s' "$identity" | grep -Eq '^[0-9A-Fa-f]{40}$' && [ "${#identity}" = 40 ] ||
-    { echo "Expected one valid Developer ID Application identity." >&2; exit 1; }
+if [ "${#identity}" -ne 40 ] || ! printf '%s' "$identity" | grep -Eq '^[0-9A-Fa-f]{40}$'; then
+    echo "Expected one valid Developer ID Application identity." >&2
+    exit 1
+fi
 
 MXBLOOD_SIGN_IDENTITY="$identity" MXBLOOD_KEYCHAIN="$keychain" ./package.sh --release

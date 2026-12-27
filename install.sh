@@ -24,9 +24,10 @@ helper="Contents/Library/LoginItems/MXBlood Shortcuts.app"
 die() { echo "$1" >&2; exit 1; }
 identifier() { plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist" 2>/dev/null; }
 validate() {
-    test ! -L "$1" && test ! -L "$1/Contents" && test ! -L "$1/Contents/Library" &&
-        test ! -L "$1/Contents/Library/LoginItems" && test ! -L "$1/$helper" ||
+    if [ -L "$1" ] || [ -L "$1/Contents" ] || [ -L "$1/Contents/Library" ] ||
+        [ -L "$1/Contents/Library/LoginItems" ] || [ -L "$1/$helper" ]; then
         die "Refusing to follow a bundle symlink at $1"
+    fi
     test "$(identifier "$1")" = local.mxblood.editor || die "Unexpected app at $1"
     test "$(identifier "$1/$helper")" = local.mxblood.shortcuts || die "Unexpected helper at $1"
     codesign --verify --deep --strict "$1"

@@ -9,8 +9,9 @@ case "$#:${1:-}" in
     *) echo "Usage: ./package.sh [--release]" >&2; exit 64 ;;
 esac
 archive="$PWD/build/MXBlood.zip"
-[ -f "$archive" ] && [ -f "$archive.sha256" ] && [ -f build/MXBlood.inputs ] ||
+if [ ! -f "$archive" ] || [ ! -f "$archive.sha256" ] || [ ! -f build/MXBlood.inputs ]; then
     die "Run ./test.sh to build and test MXBlood first."
+fi
 (cd build && shasum -a 256 MXBlood.zip MXBlood.inputs) | cmp -s - "$archive.sha256" ||
     die "The archive changed after testing. Run ./test.sh again."
 ./scripts/build-inputs.sh | cmp -s - build/MXBlood.inputs ||

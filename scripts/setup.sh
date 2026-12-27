@@ -72,8 +72,9 @@ if ! has_toolchain; then
         # Preserve a previous Blood install. Leave shared tool directories alone.
         extra=$(find .tools -mindepth 1 -maxdepth 1 ! -name blood ! -name std-store \
             ! -name share ! -name SHA256SUMS.txt ! -name .DS_Store -print)
-        [ ! -L .tools ] && [ -x .tools/blood ] && [ -d .tools/std-store ] && [ -z "$extra" ] ||
+        if [ -L .tools ] || [ ! -x .tools/blood ] || [ ! -d .tools/std-store ] || [ -n "$extra" ]; then
             die "Move the existing .tools aside before installing Blood."
+        fi
     fi
     if ! command -v gh >/dev/null || ! gh release download "v$version" --repo anomalyco/blood --pattern "$asset" --dir "$tmp"; then
         curl -fLsS --retry 3 "https://github.com/anomalyco/blood/releases/download/v$version/$asset" -o "$tmp/$asset"

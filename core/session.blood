@@ -4,10 +4,10 @@ namespace mxmap
 // format for older installations. Only the helper's file lock indicates life.
 @derive(Copy, Eq)
 pub enum Report {
-    Unknown, Stopped, Denied, HidFailed, DeviceFailed, Waiting, Connecting, Connected, TwoConnected
+    Unknown, Stopped, Denied, HidFailed, DeviceFailed, Waiting, Connecting, Connected, TwoConnected, ManyConnected
 }
 
-priv const REPORTS: [Report; 8] = [Report.Stopped, .Denied, .HidFailed, .DeviceFailed, .Waiting, .Connecting, .Connected, .TwoConnected]
+priv const REPORTS: [Report; 9] = [Report.Stopped, .Denied, .HidFailed, .DeviceFailed, .Waiting, .Connecting, .Connected, .TwoConnected, .ManyConnected]
 
 pub fn report_text(value: Report) -> str {
     match value {
@@ -19,6 +19,7 @@ pub fn report_text(value: Report) -> str {
         .Connecting => "Connecting…"
         .Connected => "Mouse connected"
         .TwoConnected => "Two mice connected"
+        .ManyConnected => "Multiple mice connected"
         .Unknown => ""
     }
 }

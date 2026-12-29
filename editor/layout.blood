@@ -145,7 +145,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     if s.page == .Setup {
         v.key(.Char(112), ui.Mods { cmd: true }, .Profiles(s.model))
         v.key(.Char(122), ui.Mods { cmd: true }, .Undo)
-        if target(s.slot) == 4 && !s.picker && !single(actions(s)) {
+        if target(s.slot) == 4 && !s.picker && multi_gesture(s) {
             v.key(.Up, ui.Mods {}, .Select(5))
             v.key(.Down, ui.Mods {}, .Select(6))
             v.key(.Left, ui.Mods {}, .Select(7))

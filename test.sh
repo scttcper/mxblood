@@ -55,12 +55,18 @@ test "$(plutil -extract CFBundleDisplayName raw "$contents/Info.plist")" = MXBlo
 test -s "$contents/Resources/MXBlood.icns"
 test "$(plutil -extract CFBundleIdentifier raw "$contents/Info.plist")" = local.mxblood.editor
 test "$(plutil -extract CFBundleIdentifier raw "$contents/Library/LoginItems/MXBlood Shortcuts.app/Contents/Info.plist")" = local.mxblood.shortcuts
-test "$(plutil -extract MXBloodProfileFormat raw "$contents/Library/LoginItems/MXBlood Shortcuts.app/Contents/Info.plist")" = MXP1
+test "$(plutil -extract MXBloodProfileFormat raw "$contents/Library/LoginItems/MXBlood Shortcuts.app/Contents/Info.plist")" = MXP2
 test "$(plutil -extract LSBackgroundOnly raw "$contents/Library/LoginItems/MXBlood Shortcuts.app/Contents/Info.plist")" = true
-for model in 3s 3; do
+for model in master 2s 3 3s 4 anywhere-2 anywhere-2s anywhere-3 vertical ergo; do
     sips -g pixelHeight "$contents/Resources/$model-thumb.png" | grep -q 'pixelHeight: 168'
     sips -g pixelHeight "$contents/Resources/$model-front.png" | grep -q 'pixelHeight: 704'
-    sips -g pixelHeight "$contents/Resources/$model-side.png" | grep -q 'pixelHeight: 1024'
+    case "$model" in
+        vertical) height=400 ;;
+        ergo) height=432 ;;
+        2s|anywhere-2s|anywhere-3) height=960 ;;
+        *) height=1024 ;;
+    esac
+    sips -g pixelHeight "$contents/Resources/$model-side.png" | grep -q "pixelHeight: $height"
 done
 for exe in "$editor" "$mapper"; do
     test "$(lipo -archs "$exe")" = arm64
@@ -98,13 +104,16 @@ test "$(cat session)" = Stopped
 # preferences, the isolated helper lock and the real user's profile separate.
 mkdir home
 if [ "$render" = true ]; then
-    for page in devices list named long-profile setup offline picker settings add welcome access denied failed paused guide empty edited; do
+    for page in devices list named long-profile all setup offline picker anywhere vertical classic settings add welcome access denied failed paused guide empty edited; do
         set -- "--$page"
         case "$page" in
             named) set -- --list --named ;;
             long-profile) set -- --long-profile --list ;;
             picker) set -- --setup --picker ;;
             offline) set -- --setup --offline ;;
+            anywhere) set -- --setup --model=7 ;;
+            vertical) set -- --setup --model=10 ;;
+            classic) set -- --setup --model=1 ;;
             edited) set -- --setup --edited ;;
             welcome) set -- --guide --fresh --empty ;;
             access) set -- --guide --denied ;;
@@ -118,8 +127,13 @@ if [ "$render" = true ]; then
         test -s "$page.png"
         grep -q 'viewport 970x620' "$page.log"
     done
-    for screen in devices list named long-profile; do grep -q '2 images' "$screen.log"; done
-    grep -q '12 strokes, 1 images' setup.log
+    for screen in devices list long-profile; do grep -q '2 images' "$screen.log"; done
+    for screen in all named; do grep -q '4 images' "$screen.log"; done
+    grep -q '14 strokes, 1 images' setup.log
+    grep -q '12 strokes, 1 images' classic.log
+    grep -q '10 strokes, 1 images' anywhere.log
+    grep -q '8 strokes, 2 images' vertical.log
+    grep -q '12 strokes, 2 images' offline.log
     grep -q '0 images' settings.log
     grep -q '0 images' empty.log
     for screen in welcome access denied guide failed; do grep -q '1 images' "$screen.log"; done
@@ -194,8 +208,8 @@ test "$(plutil -extract CFBundleVersion raw "$helper/Contents/Info.plist")" = 77
 test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$(plutil -extract CFBundleShortVersionString raw "$contents/Info.plist")"
 codesign --verify --deep --strict "$app"
 
-# A helper without profile support needs an explicit upgrade.
-plutil -remove MXBloodProfileFormat "$helper/Contents/Info.plist"
+# A two-model helper needs an explicit upgrade before saving MXP2.
+plutil -replace MXBloodProfileFormat -string MXP1 "$helper/Contents/Info.plist"
 codesign --force --sign - "$helper"
 codesign --force --sign - "$app"
 before=$(stat -f %i "$login")

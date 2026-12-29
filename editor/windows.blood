@@ -4,10 +4,14 @@ namespace editor
 // verifies the Bluetooth parent and HID collection before sending reports.
 priv fn windows_inventory() -> Option<Inventory> needs { System } {
     let found = Inventory {}
-    for product in mxmap.products() {
-        let state = System.win_inventory(mxmap.LOGITECH, product.pid)
-        if state < 0 { return .None }
-        let bit = mxmap.model_bit(product.model)
+    let products = mxmap.products()
+    let ids: Vec<i32> = []
+    let states: Vec<i32> = []
+    for product in products { ids.push(product.pid); states.push(0) }
+    if !System.win_inventory(mxmap.LOGITECH, ids, mut states.items.slice_mut(0, products.len())) { return .None }
+    for i in 0..products.len() {
+        let state = states[i]
+        let bit = mxmap.model_bit(products[i].model)
         if state > 0 { found.known |= bit }
         if state == 2 { found.connected |= bit }
     }

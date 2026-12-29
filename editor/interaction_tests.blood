@@ -24,20 +24,33 @@ test "cards, list rows and the view selector hit the intended device" {
     assert click(mut s, 1100.0, 690.0, 120.0, 302.0) == .Some(.Configure(3))
 }
 
-test "every physical pin and label selects the right button at three sizes" {
-    let s = State { page: .Setup, active: true }
-    let sizes: [(f32, f32); 3] = [(970.0, 620.0), (1100.0, 690.0), (1420.0, 860.0)]
-    let slots: [u64; 6] = [0, 1, 2, 3, 4, 9]
-    for (width, height) in sizes {
-        let sidebar = std.num.min<f32>(348.0, std.num.max<f32>(290.0, width * 0.29))
-        let top = HEADER_HEIGHT + 1.0 + 36.0
-        let d = diagram_size(width - sidebar - 1.0, height - top)
-        for slot in slots {
-            let m = link(d, slot)
-            let label = click(mut s, width, height, m.x + d.box_w * 0.5, m.y + top)
-            let pin = click(mut s, width, height, m.pin.x, m.pin.y + top)
-            assert label == .Some(.Select(slot))
-            assert pin == .Some(.Select(slot))
+test "every model routes each visible pin and label across sizes and with a status bar" {
+    let sizes: [(f32, f32, bool); 4] = [(970.0, 620.0, false), (970.0, 620.0, true),
+        (1100.0, 690.0, true), (1420.0, 860.0, true)]
+    for model in mxmap.MODELS {
+        let s = State { page: .Setup, model, active: true }
+        s.slot = first_control(s)
+        assert visible_control(s, s.slot)
+        for (width, height, active) in sizes {
+            s.active = active
+            let sidebar = std.num.min<f32>(348.0, std.num.max<f32>(290.0, width * 0.29))
+            let top = HEADER_HEIGHT + 1.0 + 36.0
+            let d = diagram_size(width - sidebar - 1.0, height - top - if show_notice(s) { 46.0 } else { 0.0 }, model)
+            for slot in 0..(mxmap.THUMB_WHEEL + 1) {
+                if !visible_control(s, slot) || target(slot) != slot { continue }
+                let m = link(d, slot)
+                assert m.y >= 30.0 && m.y <= d.h - 30.0
+                assert m.pin.x > d.inset + d.box_w && m.pin.x < d.w - d.inset - d.box_w
+                for other in 0..slot {
+                    if !visible_control(s, other) || target(other) != other { continue }
+                    let n = link(d, other)
+                    if n.left == m.left { assert (m.y - n.y).abs() >= 64.0 }
+                }
+                let label = click(mut s, width, height, m.x + d.box_w * 0.5, m.y + top)
+                let pin = click(mut s, width, height, m.pin.x, m.pin.y + top)
+                assert label == .Some(.Select(slot))
+                assert pin == .Some(.Select(slot))
+            }
         }
     }
 }
@@ -98,9 +111,9 @@ test "the single-action setting remembers custom directions after relaunch" {
         update(mut s, .Assign(11))
         let reopened = State { directory: "settings", page: .Setup }
         read_library(mut reopened)
-        assert actions(reopened) == [1, 2, 0, 0, 11, 11, 11, 11, 11]
+        assert actions(reopened) == [1, 2, 0, 0, 11, 11, 11, 11, 11, 0, 0, 0, 0]
         update(mut reopened, .Single)
-        assert actions(reopened) == [1, 2, 0, 0, 11, 3, 4, 14, 15]
+        assert actions(reopened) == [1, 2, 0, 0, 11, 3, 4, 14, 15, 0, 0, 0, 0]
     }
 }
 
@@ -111,6 +124,7 @@ test "a failed save leaves the active profile and undo entry unchanged" {
         assert actions(s) == mxmap.defaults()
         assert s.undo.is_none()
         assert !s.error.is_empty()
+        update(mut s, .Select(4))
         update(mut s, .Single)
         assert !single(actions(s))
         assert !s.error.is_empty()
@@ -137,7 +151,7 @@ test "unmapped wheel and offline device views do not change the active profile" 
         let s = State { directory: "unused" }
         update(mut s, .Configure(3))
         assert !connected(s, 3)
-        update(mut s, .Select(9))
+        update(mut s, .Select(mxmap.THUMB_WHEEL))
         update(mut s, .Picker)
         assert !s.picker
         update(mut s, .Assign(3))
@@ -185,39 +199,27 @@ test "keyboard direction keys select without performing the mapping" {
     assert actions(s) == mxmap.defaults()
 }
 
-test "closed screens keep no texture slots and setup needs just one photo" {
-    let s = State { devices: Inventory { known: 3, connected: 2 } }
-    assert needs_art(s, 0) && needs_art(s, 2)
-    assert !needs_art(s, 1) && !needs_art(s, 3)
-    s.page = .Setup
-    assert !needs_art(s, 0) && needs_art(s, 1) && !needs_art(s, 2) && !needs_art(s, 3)
-    s.model = 3
-    assert !needs_art(s, 1) && needs_art(s, 3)
-    s.page = .Settings
-    for i in 0..6 { assert !needs_art(s, i) }
-}
-
-test "list rows use only thumbnails and other views keep full-size photos" {
-    let s = State { list: true, devices: Inventory { known: 3, connected: 2 } }
-    for i in 0..4 { assert !needs_art(s, i) }
-    assert needs_art(s, 4) && needs_art(s, 5)
-    assert art_index(s, 4, false) == 4 && art_index(s, 3, false) == 5
-    s.devices.known = 2
-    assert needs_art(s, 4) && !needs_art(s, 5)
-    s.devices.known = 3
-    s.list = false
-    assert needs_art(s, 0) && needs_art(s, 2) && !needs_art(s, 4) && !needs_art(s, 5)
-    assert art_index(s, 4, false) == 0 && art_index(s, 3, false) == 2
-    // A saved list preference must not affect the large photos.
-    s.list = true
-    s.page = .Add
-    assert needs_art(s, 0) && art_index(s, 4, false) == 0
-    for i in 1..6 { assert !needs_art(s, i) }
-    s.page = .Setup
-    assert needs_art(s, 1) && art_index(s, 4, true) == 1
-    assert !needs_art(s, 4) && !needs_art(s, 5)
-    s.model = 3
-    assert needs_art(s, 3) && art_index(s, 3, true) == 3
+test "grid, list, guide and setup load only the assets they draw" {
+    for model in mxmap.MODELS {
+        let bit = mxmap.model_bit(model)
+        let s = State { model, devices: Inventory { known: bit, connected: bit } }
+        let front = art_index(s, model, false)
+        let detail = art_index(s, model, true)
+        assert front != detail && detail < s.art.len()
+        for i in 0..s.art.len() { assert needs_art(s, i) == (i == front) }
+        s.list = true
+        let thumb = art_index(s, model, false)
+        assert thumb != front && thumb != detail && thumb < s.art.len()
+        for i in 0..s.art.len() { assert needs_art(s, i) == (i == thumb) }
+        s.page = .Add
+        assert needs_art(s, front) && !needs_art(s, thumb)
+        s.page = .Guide
+        assert needs_art(s, front) && !needs_art(s, thumb)
+        s.page = .Setup
+        for i in 0..s.art.len() { assert needs_art(s, i) == (i == detail || (i == front && two_views(model))) }
+        s.page = .Settings
+        for i in 0..s.art.len() { assert !needs_art(s, i) }
+    }
 }
 
 test "the Mode Shift default is named the same in the picker and diagram" {
@@ -279,7 +281,7 @@ test "the connection and battery share the subtitle and never shift the device n
         page: .Setup, active: true, devices_token: 0, device_status: 183 << 8
         undo: .Some(mxmap.Profile {})
     }
-    s.profiles.entries[0].actions = [7; 9]
+    s.profiles.entries[0].actions = [7; 13]
     let scene = ui.Scene.open<Msg>(256, 970.0, 620.0)
     let sh = ui.FakeShell {}
     let font = ui.OutlineText { advance: 6.7 }
@@ -572,7 +574,7 @@ test "tiles stay compact and centered for one or both mice across window sizes" 
         let scene = ui.Scene.open<Msg>(256, width, 620.0)
         let sh = ui.FakeShell {}
         for known in [3u8, 2u8] {
-            s.devices.known = known
+            s.devices.known = known.to_u16()
             scene.invalidate()
             let _ = scene.step_with(s, mut sh, ui.OutlineText { advance: 6.7 }, draw)
             assert !scene.reads_viewport()

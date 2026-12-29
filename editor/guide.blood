@@ -40,7 +40,7 @@ priv fn guide_mouse(s: State, mut v: ui.View<Msg>) {
             if online {
                 text(mut v, "detail", "${mxmap.name(model)} · Bluetooth", 14.0, ui.FACE_REGULAR, muted())
             } else {
-                text(mut v, "detail", "Pair an MX Master 3 or 3S over Bluetooth, then refresh.", 14.0, ui.FACE_REGULAR, muted())
+                text(mut v, "detail", "Pair your MX mouse over Bluetooth, then refresh.", 14.0, ui.FACE_REGULAR, muted())
                 v.row("pair", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                     button(mut v, "bluetooth", "arrow.up.forward", "Open Bluetooth", false, .Bluetooth)
                     quiet_link(mut v, "refresh", "Refresh", .Refresh)
@@ -58,7 +58,7 @@ priv fn permission_note(s: State) -> str {
 priv fn shortcuts_enabled(s: State) -> bool {
     if !s.active { return false }
     match s.report {
-        .Waiting | .Connecting | .Connected | .TwoConnected => true
+        .Waiting | .Connecting | .Connected | .TwoConnected | .ManyConnected => true
         _ => false
     }
 }

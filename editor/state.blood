@@ -58,7 +58,7 @@ priv struct State {
     modern_privacy: bool = true
     pending: Option<Change> = .None
     list: bool = false
-    model: u8 = 4
+    model: u8 = mxmap.MASTER_3S
     slot: u64 = 4
     picker: bool = false
     offset: f32 = 0.0
@@ -75,7 +75,7 @@ priv struct State {
     report: mxmap.Report = .Unknown
     error: str = ""
     login: i64 = 0
-    art: [ui.ImageId; 6] = [ui.ImageId.none(); 6]
+    art: [ui.ImageId; 30] = [ui.ImageId.none(); 30]
 }
 
 priv fn bits(s: State, model: u8) -> u64 {
@@ -94,9 +94,53 @@ priv fn known(s: State, model: u8) -> bool {
     (s.devices.known & bit) != 0 || bits(s, model) >= 128
 }
 
-priv fn single(actions: [u8; 9]) -> bool {
+priv fn single(actions: [u8; 13]) -> bool {
     for i in 5..9 { if actions[i] != actions[4] { return false } }
     true
+}
+
+priv fn live_controls(s: State) -> u64 {
+    if s.active { mxmap.reading(s.device_status, s.model) } else { 0 }
+}
+
+priv fn visible_control(s: State, slot: u64) -> bool {
+    mxmap.has_control(s.model, slot, live_controls(s))
+}
+
+priv fn multi_gesture(s: State) -> bool {
+    visible_control(s, 5) && !single(actions(s))
+}
+
+// Prefer the distinguishing control of a design, with a safe fallback
+// when a firmware revision advertises a smaller control table.
+priv fn first_control(s: State) -> u64 {
+    if visible_control(s, 4) { return 4 }
+    if visible_control(s, 12) { return 12 }
+    for slot in mxmap.BUTTONS {
+        if visible_control(s, slot) { return slot }
+    }
+    mxmap.THUMB_WHEEL
+}
+
+priv fn sync_selection(mut s: State) {
+    if !visible_control(s, s.slot) || (s.slot != 4 && target(s.slot) == 4 && !multi_gesture(s)) {
+        s.slot = if target(s.slot) == 4 && visible_control(s, 4) { 4 } else { first_control(s) }
+        s.picker = false
+    }
+}
+
+// Restore only this mouse's bindings. A profile can be shared across
+// families, so the other controls must survive a reset here.
+priv fn restored(s: State) -> mxmap.Profile {
+    let next = current(s)
+    let standard = mxmap.defaults()
+    for i in 0..standard.len() {
+        if visible_control(s, i) {
+            next.actions[i] = standard[i]
+            if i >= 4 && i <= 8 { next.gestures[i - 4] = standard[i] }
+        }
+    }
+    next
 }
 
 // A rejected retry can produce the same answer twice between UI polls.
@@ -138,6 +182,7 @@ priv fn track_devices(mut s: State, status: u64) {
         }
     }
     s.device_status = if s.active { status } else { 0 }
+    if s.page == .Setup { sync_selection(mut s) }
 }
 
 priv fn change_note(change: Change) -> str {
@@ -167,7 +212,7 @@ priv fn read_session(mut s: State) needs { std.sys.Fs, Session, System } {
         if (word & mxmap.WINDOWS_BLOCKED) != 0 && (s.device_status & mxmap.WINDOWS_BLOCKED) == 0 && s.error.is_empty() {
             s.error = "Windows blocked a shortcut. Try it in an app running without administrator privileges."
         }
-        track_devices(mut s, word & 0xffffffff)
+        track_devices(mut s, word & 0xfffffff0ffffffff)
         if s.page == .Settings || s.page == .Guide { s.login = login_status() }
         return
     }
@@ -229,10 +274,10 @@ priv fn change_shortcuts(mut s: State, action: ShortcutAction) needs { Session, 
     s.pending = .Some(Change { action, started: std.perf.now_ns(), previous: s.report, written })
 }
 
-priv fn assignment_change(actions: [u8; 9], slot: u64, value: u8) -> [u8; 9] {
+priv fn assignment_change(actions: [u8; 13], slot: u64, value: u8, gestures: bool) -> [u8; 13] {
     let next = actions
-    if slot >= 9 || value > 16 { return next }
-    if slot == 4 && single(actions) {
+    if slot >= mxmap.THUMB_WHEEL || value > 16 { return next }
+    if slot == 4 && gestures && single(actions) {
         for i in 4..9 { next[i] = value }
     } else { next[slot] = value }
     next
@@ -253,7 +298,7 @@ priv fn update(mut s: State, move msg: Msg, anchor: Option<ui.Rect> = .None) nee
             }
             if model != s.model { s.undo = .None }
             s.model = model
-            s.slot = 4
+            s.slot = first_control(s)
             go(mut s, .Setup)
         }
         .Settings => {
@@ -318,7 +363,8 @@ priv fn update(mut s: State, move msg: Msg, anchor: Option<ui.Rect> = .None) nee
             else if enable != (s.login == 1) { s.error = "Couldn’t update login items" }
         }
         .Select(slot) => {
-            if slot > 9 { return }
+            if !visible_control(s, slot) { return }
+            if target(slot) == 4 && slot != 4 && !multi_gesture(s) { return }
             s.slot = slot
             s.picker = false
         }
@@ -329,7 +375,7 @@ priv fn update(mut s: State, move msg: Msg, anchor: Option<ui.Rect> = .None) nee
             } else if s.page != .Setup || s.model != model { return }
             if !s.library_unavailable { profile_menu(mut s, model, r) }
         }
-        .Picker => { if s.slot < 9 { s.picker = !s.picker } }
+        .Picker => { if s.slot < mxmap.THUMB_WHEEL && visible_control(s, s.slot) { s.picker = !s.picker } }
         .ScrollTo(offset) => s.scroll_to = .Some(offset)
         .ScrollDrag(ev) => {
             let scale = (ev.rect.h - 8.0) / action_list_height()
@@ -342,22 +388,24 @@ priv fn update(mut s: State, move msg: Msg, anchor: Option<ui.Rect> = .None) nee
             if ev.kind != .Cancel && scale > 0.0 { s.scroll_to = .Some((y - s.grab) / scale) }
         }
         .Assign(action) => {
+            if s.slot >= mxmap.THUMB_WHEEL || !visible_control(s, s.slot) { return }
             let next = current(s)
-            next.actions = assignment_change(next.actions, s.slot, action)
+            next.actions = assignment_change(next.actions, s.slot, action, visible_control(s, 5))
             apply(mut s, next)
             s.picker = false
         }
         .Single => {
+            if target(s.slot) != 4 || !visible_control(s, 5) { return }
             let next = current(s)
             if single(next.actions) {
-                for i in 5..9 { next.actions[i] = next.gestures[i] }
+                for i in 5..9 { next.actions[i] = next.gestures[i - 4] }
                 // A changed click can coincide with all four saved directions.
                 if single(next.actions) {
                     let standard = mxmap.defaults()
                     for i in 5..9 { next.actions[i] = standard[i] }
                 }
             } else {
-                next.gestures = next.actions
+                next.gestures = mxmap.gesture_backup(next.actions)
                 for i in 5..9 { next.actions[i] = next.actions[4] }
             }
             apply(mut s, next)
@@ -365,10 +413,7 @@ priv fn update(mut s: State, move msg: Msg, anchor: Option<ui.Rect> = .None) nee
             s.picker = false
         }
         .Reset => {
-            let next = current(s)
-            next.actions = mxmap.defaults()
-            next.gestures = mxmap.defaults()
-            apply(mut s, next)
+            apply(mut s, restored(s))
             s.picker = false
         }
         .Undo => {
@@ -396,8 +441,8 @@ priv fn update(mut s: State, move msg: Msg, anchor: Option<ui.Rect> = .None) nee
 }
 
 test "a single gesture follows reassignment without changing side buttons" {
-    let old: [u8; 9] = [1, 2, 0, 0, 3, 3, 3, 3, 3]
-    assert assignment_change(old, 4, 8) == [1, 2, 0, 0, 8, 8, 8, 8, 8]
-    assert assignment_change(old, 9, 8) == old
-    assert assignment_change(mxmap.defaults(), 4, 8) == [1, 2, 0, 0, 8, 3, 4, 5, 6]
+    let old: [u8; 13] = [1, 2, 0, 0, 3, 3, 3, 3, 3, 0, 0, 0, 0]
+    assert assignment_change(old, 4, 8, true) == [1, 2, 0, 0, 8, 8, 8, 8, 8, 0, 0, 0, 0]
+    assert assignment_change(old, mxmap.THUMB_WHEEL, 8, true) == old
+    assert assignment_change(mxmap.defaults(), 4, 8, true) == [1, 2, 0, 0, 8, 3, 4, 5, 6, 0, 0, 0, 0]
 }

@@ -18,7 +18,9 @@ typedef struct {
     bool pending, lost;
 } Device;
 
-static Device devices[2];
+// Distinct ranges keep per-device notifications separate from session events.
+enum { DEVICE_COUNT = 4, READ_EVENT = 16, LOST_EVENT = 32 };
+static Device devices[DEVICE_COUNT];
 static HANDLE owner, stop, reload, mapping;
 static volatile LONG64 *status;
 static HWND window;
@@ -38,7 +40,7 @@ static void arm(Device *d) {
 }
 
 void mx_drop(uint64_t slot) {
-    if (slot < 1 || slot > 2) return;
+    if (slot < 1 || slot > DEVICE_COUNT) return;
     Device *d = &devices[slot - 1];
     if (!d->file) return;
     if (d->pending) {
@@ -52,7 +54,7 @@ void mx_drop(uint64_t slot) {
 }
 
 bool mx_send(uint64_t slot, const BYTE *data, size_t len) {
-    if (slot < 1 || slot > 2 || len != 20) return false;
+    if (slot < 1 || slot > DEVICE_COUNT || len != 20) return false;
     Device *d = &devices[slot - 1];
     if (!d->file) return false;
     OVERLAPPED op = { .hEvent = CreateEventW(NULL, TRUE, FALSE, NULL) };
@@ -96,7 +98,7 @@ static int candidate(DEVINST node, const WCHAR *path, int vendor, const int *pro
 }
 
 bool mx_scan(int vendor, const int *products, size_t count, int *attached, size_t slots) {
-    if (slots != 2) return false;
+    if (slots != DEVICE_COUNT) return false;
     GUID guid;
     HidD_GetHidGuid(&guid);
     HDEVINFO list = SetupDiGetClassDevsW(&guid, NULL, NULL, DIGCF_DEVICEINTERFACE | DIGCF_PRESENT);
@@ -104,7 +106,9 @@ bool mx_scan(int vendor, const int *products, size_t count, int *attached, size_
     SP_DEVICE_INTERFACE_DATA iface = { .cbSize = sizeof(iface) };
     bool ok = true;
     for (DWORD i = 0; ; ++i) {
-        if (devices[0].file && devices[1].file) break;
+        size_t slot = 0;
+        while (slot < slots && devices[slot].file) ++slot;
+        if (slot == slots) break;
         if (!SetupDiEnumDeviceInterfaces(list, NULL, &guid, i, &iface)) {
             if (GetLastError() != ERROR_NO_MORE_ITEMS) ok = false;
             break;
@@ -114,11 +118,13 @@ bool mx_scan(int vendor, const int *products, size_t count, int *attached, size_
         SP_DEVINFO_DATA info = { .cbSize = sizeof(info) };
         if (!SetupDiGetDeviceInterfaceDetailW(list, &iface, &buffer.detail, sizeof(buffer), NULL, &info)) continue;
         const WCHAR *path = buffer.detail.DevicePath;
-        if (wcslen(path) >= ARRAYSIZE(devices[0].path) ||
-            !_wcsicmp(path, devices[0].path) || !_wcsicmp(path, devices[1].path)) continue;
+        if (wcslen(path) >= ARRAYSIZE(devices[slot].path)) continue;
+        bool open = false;
+        for (size_t j = 0; j < slots; ++j)
+            if (devices[j].file && !_wcsicmp(path, devices[j].path)) open = true;
+        if (open) continue;
         int pid = candidate(info.DevInst, path, vendor, products, count);
         if (!pid) continue;
-        int slot = devices[0].file ? 1 : 0;
         Device *d = &devices[slot];
         HANDLE file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                   NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
@@ -131,7 +137,8 @@ bool mx_scan(int vendor, const int *products, size_t count, int *attached, size_
         arm(d);
     }
     SetupDiDestroyDeviceInfoList(list);
-    return ok || devices[0].file || devices[1].file;
+    for (size_t i = 0; i < slots; ++i) if (devices[i].file) return true;
+    return ok;
 }
 
 static LRESULT CALLBACK messages(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
@@ -143,7 +150,7 @@ static LRESULT CALLBACK messages(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (info && info->dbcc_devicetype == DBT_DEVTYP_DEVICEINTERFACE) {
             changed = true;
             if (w == DBT_DEVICEREMOVECOMPLETE) {
-                for (int i = 0; i < 2; ++i)
+                for (int i = 0; i < DEVICE_COUNT; ++i)
                     if (!_wcsicmp(devices[i].path, info->dbcc_name)) devices[i].lost = true;
             }
         }
@@ -152,8 +159,7 @@ static LRESULT CALLBACK messages(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
 }
 
 void mx_close(void) {
-    mx_drop(1);
-    mx_drop(2);
+    for (uint64_t slot = 1; slot <= DEVICE_COUNT; ++slot) mx_drop(slot);
     if (notifications) UnregisterDeviceNotification(notifications);
     if (window) DestroyWindow(window);
     if (status) UnmapViewOfFile((const void *)status);
@@ -213,7 +219,7 @@ failed:
 }
 
 // Return one event at a time. Never retain a pointer into a Blood slice.
-// Stop/reload precede input, then alternate the first mouse to prevent starvation.
+// Stop/reload precede input, then rotate the first mouse to prevent starvation.
 int mx_wait(uint32_t ms, BYTE *out, size_t len) {
     if (len != 20) return -1;
     MSG msg;
@@ -223,14 +229,14 @@ int mx_wait(uint32_t ms, BYTE *out, size_t len) {
     }
     if (WaitForSingleObject(stop, 0) == WAIT_OBJECT_0) return 3;
     if (resumed) { resumed = false; return 8; }
-    HANDLE handles[4] = {stop, reload};
-    int ids[4] = {3, 4};
+    HANDLE handles[2 + DEVICE_COUNT] = {stop, reload};
+    int ids[2 + DEVICE_COUNT] = {3, 4};
     DWORD count = 2;
-    for (unsigned j = 0; j < 2; ++j) {
-        int i = (first + j) % 2;
-        if (devices[i].lost) return 6 + i;
+    for (unsigned j = 0; j < DEVICE_COUNT; ++j) {
+        int i = (first + j) % DEVICE_COUNT;
+        if (devices[i].lost) return LOST_EVENT + i;
         if (devices[i].file) {
-            ids[count] = 1 + i;
+            ids[count] = READ_EVENT + i;
             handles[count++] = devices[i].read.hEvent;
         }
     }
@@ -239,15 +245,15 @@ int mx_wait(uint32_t ms, BYTE *out, size_t len) {
     if (n == WAIT_TIMEOUT || n == count) return 0;
     if (n >= count) return -1;
     if (n < 2) return ids[n];
-    int i = ids[n] - 1;
+    int i = ids[n] - READ_EVENT;
     Device *d = &devices[i];
     DWORD received = 0;
-    if (!GetOverlappedResult(d->file, &d->read, &received, FALSE)) return 6 + i;
+    if (!GetOverlappedResult(d->file, &d->read, &received, FALSE)) return LOST_EVENT + i;
     d->pending = false;
     bool valid = received == 20 || (received == 7 && d->packet[0] == 16);
     if (valid) memcpy(out, d->packet, received);
     arm(d);
-    first = 1 - i;
+    first = (i + 1) % DEVICE_COUNT;
     return valid ? ids[n] : 0;
 }
 

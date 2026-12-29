@@ -5,9 +5,9 @@ namespace mapper
 priv fn win_attach(mut a: Agent) -> bool needs { Driver, Platform } {
     let ids: Vec<i32> = []
     for product in mxmap.products() { ids.push(product.pid) }
-    let attached: [i32; 2] = [0; 2]
+    let attached: [i32; 4] = [0; 4]
     if !Driver.win_scan(mxmap.LOGITECH, ids, mut attached) { return false }
-    for i in 0..2 {
+    for i in 0..a.devices.len() {
         let model = mxmap.model_for_pid(attached[i])
         if model == 0 || a.devices[i].model != 0 { continue }
         a.devices[i] = Mouse { model, device: Ref { raw: i + 1 } }
@@ -19,9 +19,7 @@ priv fn win_attach(mut a: Agent) -> bool needs { Driver, Platform } {
 
 priv fn win_detach(mut a: Agent, i: u64) needs { Driver, Platform } {
     let d = a.devices[i]
-    if mxmap.model_index(d.model) is .Some(index) {
-        restore(d, a.mappings[index], a.mode)
-    }
+    restore(d)
     Driver.win_drop(i + 1)
     a.devices[i] = Mouse {}
 }
@@ -38,7 +36,7 @@ priv fn win_run(mode: Mode) -> u8 needs { Driver, Platform, std.sys.Fs, std.sys.
     if result != 0 { return if result == 1 && mode != .Probe { 0 } else { 3 } }
     defer Driver.win_close()
     let a = Agent { mode }
-    if mode == .Live { a.mappings = mxmap.load_mappings([mxmap.defaults(); 2], directory) }
+    if mode == .Live { a.mappings = mxmap.load_mappings([mxmap.defaults(); 12], directory) }
     let retry: f64 = 0.0
     let rescan = mode != .Idle
     let end = now_seconds() + 4.0
@@ -49,7 +47,7 @@ priv fn win_run(mode: Mode) -> u8 needs { Driver, Platform, std.sys.Fs, std.sys.
         let now = now_seconds()
         if mode == .Probe && now >= end { break }
         if retry != 0.0 && now >= retry {
-            for i in 0..2 { if a.devices[i].failed { win_detach(mut a, i) } }
+            for i in 0..a.devices.len() { if a.devices[i].failed { win_detach(mut a, i) } }
             rescan = true
             retry = 0.0
         }
@@ -73,37 +71,37 @@ priv fn win_run(mode: Mode) -> u8 needs { Driver, Platform, std.sys.Fs, std.sys.
             }
             if retry > now && (wait == 0.0 || retry - now < wait) { wait = retry - now }
         }
-        // 1/2 and 6/7 are per-slot read and disconnect events. The
+        // 16..19 and 32..35 are per-slot read and disconnect events. The
         // remaining notifications apply to the whole Windows session.
         let event = Driver.win_wait(win_timeout(wait), mut packet)
         match event {
             0 => {}
-            1 | 2 => {
-                let i = (event - 1).to_u64()
+            16 | 17 | 18 | 19 => {
+                let i = (event - 16).to_u64()
                 if packet[0] == 17 { handle(mut a, i, packet) }
                 else if packet[0] == 16 { handle(mut a, i, packet[0..7]) }
             }
             3 => break
             4 => { if mode == .Live { a.reload = true } }
             5 => rescan = mode != .Idle
-            6 | 7 => {
-                win_detach(mut a, (event - 6).to_u64())
+            32 | 33 | 34 | 35 => {
+                win_detach(mut a, (event - 32).to_u64())
                 refresh(a)
                 if mode == .Live { retry = now_seconds() + 2.0 }
             }
             8 => {
-                for i in 0..2 { win_detach(mut a, i) }
+                for i in 0..a.devices.len() { win_detach(mut a, i) }
                 rescan = mode != .Idle
             }
             _ => { exit_code = 3; break }
         }
     }
     let found = false
-    for i in 0..2 {
+    for i in 0..a.devices.len() {
         let d = a.devices[i]
         if mode == .Probe && d.ready {
             found = true
-            std.sys.Stdio.eprintln("${mxmap.name(d.model)} · feature ${d.feature} · battery ${d.charge}")
+            print_controls(d)
         }
         win_detach(mut a, i)
     }

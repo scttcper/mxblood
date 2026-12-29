@@ -1,11 +1,18 @@
 namespace editor
 
 // The scene uses the model tag as its key, even when only one mouse is known.
-priv fn profile_control(s: State, model: u8) -> ui.Id {
+priv fn profile_control(s: State, model: u8, width: f32 = 1100.0) -> ui.Id {
     let root = ui.key("root")
     let parent = if s.page == .Setup { root.child("workspace").child("diagram") }
         else if s.list { root.child("content").child("$model") }
-        else { root.child("content").child("grid").child("$model") }
+        else {
+            let index: u64 = 0
+            for m in mxmap.MODELS {
+                if m == model { break }
+                if known(s, m) { index += 1 }
+            }
+            root.child("content").child(grid_key(index / grid_columns(width))).child("$model")
+        }
     parent.child("profile").child("choice")
 }
 
@@ -92,7 +99,7 @@ priv fn build_profile_menu(s: State, model: u8, menu: Object, events: Object) ne
         if !mxmap.can_select(s.profiles, model, i) { continue }
         // Keep the picker about profiles. Sharing is visible beside the
         // control. Only an actual legacy copy needs a scope restriction.
-        let hint = if i == mxmap.private_id(model) { "This device only" } else { "" }
+        let hint = if i != 0 && i == mxmap.private_id(model) { "This device only" } else { "" }
         menu_choice(menu, events, i.to_i64(), profile_title(s.profiles, i), hint, active == i)
     }
     menu_rule(menu)

@@ -1,6 +1,10 @@
 namespace mxmap
 
-priv fn event(mut state: [i64], profile: [u8], kind: u8, a: u16, b: u16) -> u64 {
+priv fn master_buttons() -> Controls {
+    Controls { ids: [83, 86, 82, 196, 195, 0, 0, 0, 0, 0, 0, 0, 0], motion: true }
+}
+
+priv fn event(mut state: Press, profile: [u8], kind: u8, a: u16, b: u16) -> u64 {
     let packet: [u8; 20] = [0; 20]
     packet[0] = 17
     packet[1] = 255
@@ -10,11 +14,11 @@ priv fn event(mut state: [i64], profile: [u8], kind: u8, a: u16, b: u16) -> u64 
     packet[5] = (a & 255).to_u8()
     packet[6] = (b >> 8).to_u8()
     packet[7] = (b & 255).to_u8()
-    input(9, packet, mut state, profile)
+    input(master_buttons(), 9, packet, mut state, profile)
 }
 
 test "the two side buttons fire once per press, even in a simultaneous report" {
-    let state: [i64; 8] = [0; 8]
+    let state = Press {}
     let p = defaults()
     assert event(mut state, p, 0, 83, 86) == 258
     assert event(mut state, p, 0, 83, 86) == 0
@@ -28,7 +32,7 @@ test "the two side buttons fire once per press, even in a simultaneous report" {
 
 test "a short movement remains a click and each of four swipes suppresses the release" {
     let p = defaults()
-    let state: [i64; 8] = [0; 8]
+    let state = Press {}
     assert event(mut state, p, 0, 195, 0) == 0
     assert event(mut state, p, 16, 3, 65530) == 0
     assert event(mut state, p, 0, 0, 0) == 3
@@ -46,28 +50,28 @@ test "a short movement remains a click and each of four swipes suppresses the re
 test "only passthrough changes on the first four slots need a new handshake" {
     let old = defaults()
     let next = defaults()
-    assert same_diversion(old, next)
+    assert same_diversion(master_buttons(), old, next)
     next[0] = 7
     for i in 4..9 { next[i] = 0 }
-    assert same_diversion(old, next)
-    assert same_diversion(next, old)
+    assert same_diversion(master_buttons(), old, next)
+    assert same_diversion(master_buttons(), next, old)
     for i in 0..4 {
         let changed = defaults()
         changed[i] = if old[i] == 0 { 7 } else { 0 }
-        assert !same_diversion(old, changed)
-        assert !same_diversion(changed, old)
+        assert !same_diversion(master_buttons(), old, changed)
+        assert !same_diversion(master_buttons(), changed, old)
     }
-    assert !same_diversion(old, next[0..8])
+    assert !same_diversion(master_buttons(), old, next[0..8])
 }
 
 test "a reload keeps held buttons and cancels a held thumb until its next press" {
-    let state: [i64; 8] = [0; 8]
+    let state = Press {}
     let old = defaults()
     let next = defaults()
     next[0] = 7
     next[4] = 8
     update_gesture(mut state, old, next)
-    assert state == [0; 8]
+    assert state == Press {}
     assert event(mut state, old, 0, 83, 195) == 1
     update_gesture(mut state, old, next)
     assert event(mut state, next, 16, 0, 100) == 0
@@ -79,7 +83,7 @@ test "a reload keeps held buttons and cancels a held thumb until its next press"
 }
 
 test "editing a side button preserves an unrelated thumb gesture" {
-    let state: [i64; 8] = [0; 8]
+    let state = Press {}
     let old = defaults()
     let next = defaults()
     next[0] = 7
@@ -92,43 +96,41 @@ test "editing a side button preserves an unrelated thumb gesture" {
 
 test "temporary diversion never writes persistent mappings" {
     let packet: [u8; 20] = [0; 20]
-    assert request(0, 0, false, mut packet)
-    assert packet[0] == 17 && packet[1] == 255 && packet[3] == 9 && packet[4] == 27 && packet[5] == 4
+    let controls = master_buttons()
     for i in 0..5 {
         let slot = i.to_u8()
-        assert request(9, slot, true, mut packet)
-        assert packet[3] == 57 && control_id(packet[4], packet[5]) == CONTROL_IDS[i]
+        assert request(controls, 9, slot, true, mut packet)
+        assert packet[3] == 57 && control_id(packet[4], packet[5]) == controls.ids[i]
         assert packet[6] == (if slot == 4 { 51 } else { 3 })
-        assert request(9, slot, false, mut packet)
+        assert request(controls, 9, slot, false, mut packet)
         assert packet[6] == (if slot == 4 { 34 } else { 2 })
     }
-    assert !request(9, 4, false, mut packet[0..7])
-    assert !request(9, 5, true, mut packet)
-    assert request(9, 4, true, mut packet)
+    assert !request(controls, 9, 4, false, mut packet[0..7])
+    assert !request(controls, 9, 5, true, mut packet)
+    assert request(controls, 9, 4, true, mut packet)
     packet[4] = 1
     assert control_id(packet[4], packet[5]) == 0x01c3
-    assert reply(9, 4, packet) == 0 && reply(9, 255, packet) == 0
+    assert control_slot(control_id(packet[4], packet[5])).is_none()
 }
 
 test "unrelated, malformed and truncated reports never produce actions" {
-    let state: [i64; 8] = [0; 8]
+    let state = Press {}
     let p = defaults()
     let packet: [u8; 20] = [0; 20]
     packet[0] = 17
     packet[2] = 9
     packet[5] = 195
-    for i in 0..20 { assert input(9, packet[0..i], mut state, p) == 0 }
-    assert input(8, packet, mut state, p) == 0
-    assert input(9, packet, mut state, p[0..8]) == 0
-    assert input(9, packet, mut state[0..7], p) == 0
+    for i in 0..20 { assert input(master_buttons(), 9, packet[0..i], mut state, p) == 0 }
+    assert input(master_buttons(), 8, packet, mut state, p) == 0
+    assert input(master_buttons(), 9, packet, mut state, p[0..8]) == 0
     packet[0] = 16
-    assert input(9, packet, mut state, p) == 0
-    assert state == [0; 8]
+    assert input(master_buttons(), 9, packet, mut state, p) == 0
+    assert state == Press {}
 }
 
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn replay(count: u64) -> u64 {
-    let state: [i64; 8] = [0; 8]
+    let state = Press {}
     let p = defaults()
     let clicks: u64 = 0
     for i in 0..count {
@@ -139,4 +141,23 @@ priv fn replay(count: u64) -> u64 {
 
 test "two million synthetic button reports require no heap allocations or buffer copies" {
     assert replay(2_000_000) == 1_000_000
+}
+
+test "a click-only Master ignores movement, including a large raw motion notification" {
+    let controls = master_buttons()
+    controls.motion = false
+    let state = Press {}
+    let actions = defaults()
+    let b: [u8; 20] = [0; 20]
+    b[0] = 17
+    b[1] = 255
+    b[2] = 9
+    b[5] = 195
+    assert input(controls, 9, b, mut state, actions) == 0
+    b[3] = 16
+    b[5] = 99
+    assert input(controls, 9, b, mut state, actions) == 0
+    b[3] = 0
+    b[5] = 0
+    assert input(controls, 9, b, mut state, actions) == 3 && state == Press {}
 }

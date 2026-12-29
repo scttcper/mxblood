@@ -6,19 +6,23 @@ priv enum Mode { Live, Probe, Idle }
 @repr(C, u8) @derive(Copy, Eq)
 priv enum RunState { Running, Paused, Denied }
 
-// FFI MutPtr.read requires a Copy context. We keep both fixed-size mouse
+// FFI MutPtr.read requires a Copy context. We keep fixed-size mouse
 // states inline so a callback needs no heap allocation or shared pointers.
 @repr(C) @derive(Copy)
 priv struct Mouse {
     device: Ref = Ref {}
     model: u8 = 0
     feature: u8 = 0
+    count: u8 = 0
+    row: u8 = 0
     pending: u8 = 0
+    sent: u16 = 0
+    controls: mxmap.Controls = mxmap.Controls {}
     attempts: u8 = 0
     ready: bool = false
     failed: bool = false
     expires: f64 = 0.0
-    state: [i64; 8] = [0; 8]
+    state: mxmap.Press = mxmap.Press {}
     motion_to_skip: u8 = 0
     battery: u8 = 0
     charge: u8 = 0
@@ -28,8 +32,8 @@ priv struct Mouse {
 @repr(C) @derive(Copy)
 priv struct Agent {
     mode: Mode = .Live
-    devices: [Mouse; 2] = [Mouse {}, Mouse {}]
-    mappings: [[u8; 9]; 2] = [[0; 9]; 2]
+    devices: [Mouse; 4] = [Mouse {}; 4]
+    mappings: [[u8; 13]; 12] = [[0; 13]; 12]
     state: RunState = .Running
     reload: bool = false
     input_blocked: bool = false
@@ -59,10 +63,11 @@ priv fn refresh(a: Agent) needs { Platform } {
         if d.failed { failed = true }
         if d.ready {
             connected += 1
-            devices = mxmap.with_device(devices, d.model, d.charge)
+            devices = mxmap.with_device(devices, d.model, d.charge, mxmap.available(d.controls, d.model))
         }
     }
-    let report: mxmap.Report = if connected == 2 { .TwoConnected }
+    let report: mxmap.Report = if connected > 2 { .ManyConnected }
+        else if connected == 2 { .TwoConnected }
         else if connected == 1 { .Connected }
         else if failed { .DeviceFailed }
         else if pending(a) { .Connecting }
@@ -81,20 +86,18 @@ priv fn output(d: Mouse, packet: [u8]) -> bool needs { Platform } {
     Platform.send(d.device, 1, 17, packet) == 0
 }
 
-priv fn send(d: Mouse, slot: u8, enable: bool) -> bool needs { Platform } {
-    let report: [u8; 20] = [0; 20]
-    mxmap.request(d.feature, slot, enable, mut report) && output(d, report)
-}
-
-priv fn restore(d: Mouse, actions: [u8], mode: Mode) needs { Platform } {
-    if mode != .Live || d.feature == 0 { return }
-    for i in 0..5 {
-        if i == 4 || actions[i] != 0 { let _ = send(d, i.to_u8(), false) }
+priv fn restore(d: Mouse) needs { Platform } {
+    if d.sent == 0 { return }
+    for slot in mxmap.BUTTONS {
+        if (d.sent & (1u16 << slot.to_u16())) == 0 { continue }
+        let report: [u8; 20] = [0; 20]
+        if mxmap.request(d.controls, d.feature, slot.to_u8(), false, mut report) { let _ = output(d, report) }
     }
 }
 
-priv fn reject(mut d: Mouse, actions: [u8], mode: Mode) needs { Platform } {
-    restore(d, actions, mode)
+priv fn reject(mut d: Mouse) needs { Platform } {
+    restore(d)
+    d.sent = 0
     d.feature = 0
     d.failed = true
     d.ready = false
@@ -107,18 +110,10 @@ priv const REPLY_TIMEOUT: f64 = 4.0
 
 priv fn now_seconds() -> f64 { std.perf.now_ns().to_f64() / 1_000_000_000.0 }
 
-// Each accepted reply advances to a new command with its own deadline.
-// An unrelated packet never extends the wait.
-priv fn advance_setup(mut d: Mouse, actions: [u8], reply: u8, now: f64) {
-    if d.feature == 0 { d.feature = reply } else { d.pending += 1 }
-    d.pending = mxmap.next_control(d.pending, actions)
-    d.expires = now + REPLY_TIMEOUT
-}
-
 priv fn discover(mut d: Mouse, now: f64) needs { Platform } {
     d.attempts += 1
     d.expires = now + REPLY_TIMEOUT
-    if !send(d, 0, false) && d.attempts == DISCOVERY_LIMIT { d.failed = true }
+    if !send_setup(mut d) && d.attempts == DISCOVERY_LIMIT { d.failed = true }
 }
 
 priv fn begin(mut d: Mouse) needs { Platform } {

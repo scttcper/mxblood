@@ -1,0 +1,125 @@
+namespace mapper
+
+// Replay the wire shape of getFeature, getCount and getCtrlIdInfo. Keep
+// the device-side layouts independent of the catalog's supports() table.
+priv fn replay_table(mut d: Mouse, ids: [u16], motion: bool, actions: [u8], mode: Mode) -> Progress {
+    let b: [u8; 20] = [0; 20]
+    assert setup_packet(d, mut b)
+    assert b[0] == 17 && b[1] == 255 && b[2] == 0 && b[3] == 9 && b[4] == 27 && b[5] == 4
+    b[4] = 9
+    assert advance_setup(mut d, actions, b, mode, 0.0) == .Send
+    assert setup_packet(d, mut b) && b[2] == 9 && b[3] == 9 && b[4] == 0
+    b[4] = ids.len().to_u8()
+    let result = advance_setup(mut d, actions, b, mode, 1.0)
+    for i in 0..ids.len() {
+        assert result == .Send && d.pending == 0 && d.sent == 0
+        assert setup_packet(d, mut b)
+        assert b[2] == 9 && b[3] == 17 + i.to_u8() % 15 && b[4] == i.to_u8()
+        let cid = ids[i]
+        b[4] = (cid >> 8).to_u8()
+        b[5] = (cid & 255).to_u8()
+        b[8] = if cid == 0x50 || cid == 0x51 { 1 } else if cid == 0xd7 { 0xa0 } else { 0x31 }
+        b[12] = if motion { 5 } else { 0 }
+        result = advance_setup(mut d, actions, b, mode, 2.0)
+        if i + 1 < ids.len() {
+            // A delayed duplicate must not become the next control.
+            assert advance_setup(mut d, actions, b, mode, 3.0) == .Ignore
+            assert d.expires == 6.0 && d.row.to_u64() == i + 1
+        }
+    }
+    result
+}
+
+priv fn verify_layout(model: u8, ids: [u16], motion: bool, expected: [u64]) {
+    let actions = [7u8; 13]
+    let probe = Mouse { model }
+    assert replay_table(mut probe, ids, motion, actions, .Probe) == .Ready
+    assert probe.sent == 0 && probe.pending == 0
+    let d = Mouse { model }
+    let result = replay_table(mut d, ids, motion, actions, .Live)
+    assert d.controls == probe.controls
+    assert (mxmap.available(d.controls, model) & mxmap.PARTIAL) == 0
+    for slot in expected {
+        assert result == .Send && d.pending.to_u64() == slot
+        let b: [u8; 20] = [0; 20]
+        assert setup_packet(d, mut b)
+        assert b[3] == 57 && mxmap.control_id(b[4], b[5]) == d.controls.ids[slot]
+        assert b[6] == (if slot == 4 && motion { 51 } else { 3 })
+        result = advance_setup(mut d, actions, b, .Live, 3.0)
+        assert mxmap.request(d.controls, d.feature, slot.to_u8(), false, mut b)
+        assert b[6] == (if slot == 4 && motion { 34 } else { 2 })
+        // The same full CID must survive a press and release, even 0x01a0.
+        b[3] = 0
+        b[6] = 0
+        assert button_input(mut d, b, actions) == (if slot == 4 { 0 } else { 7 })
+        assert button_input(mut d, b, actions) == 0
+        b[4] = 0
+        b[5] = 0
+        assert button_input(mut d, b, actions) == (if slot == 4 { 7 } else { 0 })
+    }
+    assert result == .Ready
+}
+
+test "Master control tables include click-only firmware and a separate Master 4 panel" {
+    verify_layout(mxmap.MASTER, [80,81,82,83,86,195,196], false, [0,1,2,3,4])
+    for model in [mxmap.MASTER_2S, mxmap.MASTER_3, mxmap.MASTER_3S] {
+        verify_layout(model, [80,81,82,83,86,195,196,215], true, [0,1,2,3,4])
+    }
+    verify_layout(mxmap.MASTER_4, [80,81,82,83,86,195,196,416,215], true, [0,1,2,3,4,9])
+}
+
+test "Anywhere, Vertical and Ergo expose only their physical controls" {
+    for model in [mxmap.ANYWHERE_2, mxmap.ANYWHERE_2S] {
+        verify_layout(model, [80,81,82,83,86,91,93,215], true, [0,1,2,10,11])
+    }
+    for model in [mxmap.ANYWHERE_3, mxmap.ANYWHERE_3S] {
+        verify_layout(model, [80,81,82,83,86,196,215], true, [0,1,2,3])
+    }
+    verify_layout(mxmap.VERTICAL, [80,81,82,83,86,253,215], true, [0,1,2,12])
+    verify_layout(mxmap.ERGO, [80,81,82,83,86,237,91,93,215], true, [0,1,2,10,11,12])
+    verify_layout(mxmap.ERGO_S, [80,81,82,83,86,253,91,93,215], true, [0,1,2,10,11,12])
+}
+
+test "fixed, virtual, unknown and wrong-model buttons never cause a write" {
+    let d = Mouse { model: mxmap.ANYWHERE_3S }
+    let actions = mxmap.defaults()
+    assert replay_table(mut d, [80,81,195,416,91,93,215], true, actions, .Live) == .Reject
+    mxmap.record_control(mut d.controls, d.model, 83, 0x11, 1)
+    mxmap.record_control(mut d.controls, d.model, 86, 0xa0, 1)
+    assert d.controls == mxmap.Controls {}
+    d = Mouse { model: mxmap.MASTER_4 }
+    assert replay_table(mut d, [82,83,416], true, actions, .Live) == .Send
+    let b: [u8; 20] = [0; 20]
+    assert setup_packet(d, mut b) && b[5] == 83
+    assert advance_setup(mut d, actions, b, .Live, 4.0) == .Ready
+    let next = actions
+    next[12] = 11
+    assert mxmap.same_diversion(d.controls, actions, next)
+    next[9] = 11
+    assert !mxmap.same_diversion(d.controls, actions, next)
+    b[3] = 0
+    b[4] = 0
+    b[5] = 160
+    assert button_input(mut d, b, next) == 0
+    b[4] = 1
+    assert button_input(mut d, b, next) == 11
+}
+
+test "bad feature, impossible count, truncated info and HID errors fail before diversion" {
+    let d = Mouse { model: mxmap.ERGO }
+    let actions = mxmap.defaults()
+    let b: [u8; 7] = [16,255,0,9,0,0,0]
+    assert advance_setup(mut d, actions, b, .Live, 0.0) == .Reject
+    b[4] = 9
+    assert advance_setup(mut d, actions, b, .Live, 0.0) == .Send
+    b[2] = 9
+    b[4] = 33
+    assert advance_setup(mut d, actions, b, .Live, 0.0) == .Reject
+    b[4] = 7
+    assert advance_setup(mut d, actions, b, .Live, 0.0) == .Send
+    b[3] = 17
+    assert advance_setup(mut d, actions, b, .Live, 0.0) == .Reject
+    b = [16,255,255,9,17,2,0]
+    assert advance_setup(mut d, actions, b, .Live, 0.0) == .Reject
+    assert d.sent == 0 && d.controls == mxmap.Controls {}
+}

@@ -55,16 +55,16 @@ priv fn enter_settings() -> bool needs { Platform, std.sys.Fs } {
     Platform.chdir(dir) == 0
 }
 
-priv fn reload_mappings(mut a: Agent, next: [[u8; 9]; 2]) needs { Platform } {
+priv fn reload_mappings(mut a: Agent, next: [[u8; 13]; 12]) needs { Platform } {
     let restarted = false
-    for i in 0..2 {
+    for i in 0..a.devices.len() {
         let .Some(model) = mxmap.model_index(a.devices[i].model) else { continue }
         let old = a.mappings[model]
         if old == next[model] { continue }
-        if a.devices[i].ready && mxmap.same_diversion(old, next[model]) {
+        if a.devices[i].ready && mxmap.same_diversion(a.devices[i].controls, old, next[model]) {
             mxmap.update_gesture(mut a.devices[i].state, old, next[model])
         } else {
-            restore(a.devices[i], old, a.mode)
+            restore(a.devices[i])
             begin(mut a.devices[i])
             restarted = true
         }
@@ -77,15 +77,15 @@ priv fn reload_mappings(mut a: Agent, next: [[u8; 9]; 2]) needs { Platform } {
 // its remaining duration, which a pending request can shorten.
 priv fn next_wait(mut a: Agent, now: f64, timeout: f64) -> f64 needs { Platform } {
     let wait = timeout
-    for i in 0..2 {
+    for i in 0..a.devices.len() {
         let d = a.devices[i]
         if d.ready || d.failed { continue }
-        let .Some(index) = mxmap.model_index(d.model) else { continue }
+        if d.model == 0 { continue }
         if d.expires <= now {
             if a.mode == .Live && can_retry(d) {
                 discover(mut a.devices[i], now)
             } else {
-                reject(mut a.devices[i], a.mappings[index], a.mode)
+                reject(mut a.devices[i])
             }
             if a.devices[i].failed { refresh(a); continue }
         }
@@ -142,14 +142,14 @@ priv fn serve(ctx: std.ffi.MutPtr<Agent>, mode: Mode) -> u8 needs { Driver, Plat
     let a = ctx.read()
     let found = false
     for d in a.devices {
-        let .Some(index) = mxmap.model_index(d.model) else { continue }
+        if d.model == 0 { continue }
         if d.ready {
             found = true
             if mode == .Probe {
-                std.sys.Stdio.eprintln("${mxmap.name(d.model)} · feature ${d.feature} · battery ${d.charge}")
+                print_controls(d)
             }
         }
-        restore(d, a.mappings[index], mode)
+        restore(d)
     }
     if mode == .Probe && !found { return 4 }
     status(a.status_fd, if a.state == .Denied { .Denied } else { .Stopped })

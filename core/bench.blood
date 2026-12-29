@@ -3,12 +3,13 @@ namespace mxmap
 // Keep the HID packet opaque to the optimizer. This measures decoding and
 // state transitions, not Bluetooth transport or macOS shortcut delivery.
 @inline(never)
-priv fn decode(feature: u8, packet: [u8], mut state: [i64], actions: [u8]) -> u64 {
-    input(feature, packet, mut state, actions)
+priv fn decode(feature: u8, packet: [u8], mut state: Press, actions: [u8]) -> u64 {
+    let controls = Controls { ids: [83, 86, 82, 196, 195, 0, 0, 0, 0, 0, 0, 0, 0], motion: true }
+    input(controls, feature, packet, mut state, actions)
 }
 
 pub fn bench_button_report(mut b: std.perf.Bencher) -> u64 {
-    let state: [i64; 8] = [0; 8]
+    let state = Press {}
     let p = defaults()
     let packet: [u8; 20] = [0; 20]
     packet[0] = 17

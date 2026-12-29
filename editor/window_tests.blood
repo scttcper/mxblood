@@ -149,6 +149,7 @@ test "cold native text measurements keep long profile names on one line" {
         let scene = ui.Scene.open<Msg>(256, 970.0, 620.0)
         let _ = scene.step_host_with(s, mut sh, draw)
         for model in mxmap.MODELS {
+            if !known(s, model) { continue }
             let control = profile_control(s, model)
             let name = scene.rect_of(control.child("value")).get()?
             let arrow = scene.rect_of(control.child("open")).get()?

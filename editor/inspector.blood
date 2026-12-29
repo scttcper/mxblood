@@ -40,7 +40,7 @@ priv fn direction(s: State, mut v: ui.View<Msg>, slot: u64, height: f32) {
 
 // Name the gesture being edited, so the field does not repeat the selected row.
 priv fn action_title(s: State) -> str {
-    if target(s.slot) != 4 || single(actions(s)) { return "Action" }
+    if target(s.slot) != 4 || !multi_gesture(s) { return "Action" }
     match s.slot {
         5 => "When you move up"
         6 => "When you move down"
@@ -149,8 +149,8 @@ priv fn choice(s: State, mut v: ui.View<Msg>, id: u8) {
 }
 
 priv fn choices(s: State, mut v: ui.View<Msg>, h: f32) {
-    let control = mxmap.control_name(target(s.slot))
-    let title = if s.slot < 4 || single(actions(s)) { control } else { "$control · ${direction_name(s.slot)}" }
+    let control = mxmap.control_name(target(s.slot), s.model)
+    let title = if target(s.slot) != 4 || !multi_gesture(s) { control } else { "$control · ${direction_name(s.slot)}" }
     v.row("back", ui.Box { h: fixed(68.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0), gap: 8.0, style: row_skin(mut v, false) }) { mut v =>
         symbol(mut v, "icon", "chevron.left", 14.0, blue())
         v.col("title", ui.Box { gap: 3.0 }) { mut v =>
@@ -199,11 +199,12 @@ priv fn choices(s: State, mut v: ui.View<Msg>, h: f32) {
 
 priv fn inspector(s: State, mut v: ui.View<Msg>, h: f32) {
     let gesture = target(s.slot) == 4
-    let multi = gesture && !single(actions(s))
-    let wheel = s.slot == 9
-    let title = mxmap.control_name(target(s.slot))
+    let multi = gesture && multi_gesture(s)
+    let wheel = s.slot == mxmap.THUMB_WHEEL
+    let title = mxmap.control_name(target(s.slot), s.model)
     let subtitle = if multi { "Click or hold and move the mouse." }
-        else if gesture { "Same action for click and gestures" }
+        else if gesture && visible_control(s, 5) { "Same action for click and gestures" }
+        else if gesture { "Click to run a shortcut" }
         else if wheel { "Built into your mouse" }
         else { "Choose what this button does" }
     v.col("details", ui.Box { h: .Fill, pad: ui.Insets.xy(16.0, 18.0), gap: 11.0 }) { mut v =>
@@ -215,7 +216,7 @@ priv fn inspector(s: State, mut v: ui.View<Msg>, h: f32) {
         if wheel {
             v.row("horizontal", ui.Box { gap: 8.0, h: fixed(50.0), align: .Center }) { mut v =>
                 symbol(mut v, "symbol", "arrow.left.and.right", 16.0, muted())
-                text(mut v, "label", assigned(s, 9), 15.0, ui.FACE_MEDIUM, ink())
+                text(mut v, "label", assigned(s, mxmap.THUMB_WHEEL), 15.0, ui.FACE_MEDIUM, ink())
             }
             text(mut v, "first", "Roll the thumb wheel to scroll sideways. This action can’t be changed.", 13.0, ui.FACE_REGULAR, muted())
             return
@@ -229,7 +230,7 @@ priv fn inspector(s: State, mut v: ui.View<Msg>, h: f32) {
             }
         }
         current_action(s, mut v)
-        if gesture {
+        if gesture && visible_control(s, 5) {
             option_button(mut v, "mode", if multi { "Use one action for all gestures" } else { "Customize gestures" }, .Single)
         }
         if !multi {

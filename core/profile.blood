@@ -1,18 +1,19 @@
 namespace mxmap
 
 // Slots are rear, front, wheel, mode, thumb click, up, down, left and right.
-// Zero leaves the first four buttons to firmware and disables a gesture.
-pub fn defaults() -> [u8; 9] { [1, 2, 0, 0, 3, 3, 4, 5, 6] }
+// MXP2 adds panel press, tilt left, tilt right and precision. Zero keeps
+// firmware behavior on physical buttons and disables a gesture.
+pub fn defaults() -> [u8; 13] { [1, 2, 0, 0, 3, 3, 4, 5, 6, 0, 0, 0, 0] }
 
 // Absence restores defaults. A damaged file must stay distinguishable from
 // an intentional reset during migration or a live reload.
-pub fn read_legacy(path: str) -> [u8; 9] needs { std.sys.Fs } fails { std.Malformed } {
+pub fn read_legacy(path: str) -> [u8; 13] needs { std.sys.Fs } fails { std.Malformed } {
     let bytes = std.sys.Fs.read_regular_bounded(path, 9) catch {
         std.sys.IoError { kind: .NotFound, .. } => return defaults()
         std.sys.IoError { .. } => fail std.Malformed { at: 0 }
     }
-    if !valid(bytes.view_of()) { fail std.Malformed { at: 0 } }
-    let result: [u8; 9] = [0; 9]
+    if bytes.len() != 9 || !valid_ids(bytes.view_of()) { fail std.Malformed { at: 0 } }
+    let result: [u8; 13] = [0; 13]
     for i in 0..9 { result[i] = bytes.view_of()[i] }
     result
 }
@@ -21,7 +22,7 @@ test "legacy shortcuts must be exactly one valid nine-byte record" {
     provide { std.sys.MemFs } {
         assert read_legacy("profile")? == defaults()
         std.sys.Fs.write("profile", [7, 8, 0, 0, 1, 1, 1, 1, 16])?
-        assert read_legacy("profile")? == [7, 8, 0, 0, 1, 1, 1, 1, 16]
+        assert read_legacy("profile")? == [7, 8, 0, 0, 1, 1, 1, 1, 16, 0, 0, 0, 0]
         for n in [0u64, 8, 10] {
             std.sys.Fs.write("profile", Vec.filled<u8>(n, 1))?
             let bad = try read_legacy("profile")
@@ -68,20 +69,23 @@ pub fn action_name(id: u8) -> str {
     }
 }
 
-pub fn assignment(slot: u64, id: u8) -> str {
-    if slot == 9 { return "Horizontal scroll" }
+pub fn assignment(slot: u64, id: u8, model: u8 = 0) -> str {
+    if slot == THUMB_WHEEL { return "Horizontal scroll" }
     if id != 0 { return action_name(id) }
     match slot {
         0 => "Mouse default"
         1 => "Mouse default"
-        2 => "Middle click"
+        2 => if model == ANYWHERE_2 || model == ANYWHERE_2S { "Mouse default" } else { "Middle click" }
         3 => "Scroll mode"
+        9 | 12 => "Mouse default"
+        10 => "Scroll left"
+        11 => "Scroll right"
         _ => "No action"
     }
 }
 
 test "defaults and all assignable shortcut names are defined" {
-    assert defaults() == [1, 2, 0, 0, 3, 3, 4, 5, 6]
+    assert defaults() == [1, 2, 0, 0, 3, 3, 4, 5, 6, 0, 0, 0, 0]
     for i in 1..17 {
         assert action_name(i.to_u8()) != "No action"
     }

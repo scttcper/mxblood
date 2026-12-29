@@ -1,0 +1,91 @@
+namespace mxmap
+
+// A single atomic 64-bit word works for Darwin notify and the Windows
+// shared mapping. Leave the old MXP1 flag (16) clear so an older editor
+// cannot write an incompatible snapshot. Windows uses 17 and 32..35.
+pub const PROFILE_SUPPORT: u64 = 1 << 18
+priv const CHANNELS: [u64; 4] = [0, 19, 36, 49]
+pub const CLICK_ONLY: u64 = 1 << 11
+pub const PARTIAL: u64 = 1 << 12
+
+// Each live channel stores a model tag, seven charge bits and two flags.
+// An absent channel is empty. A zero charge means no reading yet.
+pub fn reading(word: u64, model: u8) -> u64 {
+    if (word & PROFILE_SUPPORT) == 0 || model_index(model).is_none() { return 0 }
+    for shift in CHANNELS {
+        let value = (word >> shift) & 8191
+        if (value & 15) == model.to_u64() { return value }
+    }
+    0
+}
+
+pub fn device_byte(word: u64, model: u8) -> u64 {
+    if (word & PROFILE_SUPPORT) == 0 {
+        let .Some(index) = model_index(model) else { return 0 }
+        return if index < 2 { (word >> (index * 8)) & 255 } else { 0 }
+    }
+    let value = reading(word, model)
+    if value == 0 { 0 } else if (value & PARTIAL) != 0 { 128 } else { 128 | ((value >> 4) & 127) }
+}
+
+// Duplicate models share one card. Keep the lower known battery level
+// and surface limitations of either device, independent of attach order.
+pub fn with_device(word: u64, model: u8, charge: u8, flags: u64 = 0) -> u64 {
+    if model_index(model).is_none() { return word }
+    for shift in CHANNELS {
+        let old = (word >> shift) & 8191
+        if old != 0 && (old & 15) != model.to_u64() { continue }
+        let previous = (old >> 4) & 127
+        let level = if ((old | flags) & PARTIAL) != 0 {
+            let missing = if (old & PARTIAL) == 0 { 0 } else { previous }
+            missing | ((flags >> 4) & 127)
+        } else if charge > 100 || charge == 0 || (previous != 0 && previous < charge.to_u64()) {
+            previous
+        } else { charge.to_u64() }
+        let next = model.to_u64() | (level << 4) | ((old | flags) & (CLICK_ONLY | PARTIAL))
+        return (word ^ ((old ^ next) << shift)) | PROFILE_SUPPORT
+    }
+    word
+}
+
+test "four connected models preserve status flags and exact battery readings" {
+    for m in MODELS {
+        let word = with_device(PROFILE_SUPPORT | WINDOWS_BLOCKED, m, 17, CLICK_ONLY)
+        assert device_byte(word, m) == 145 && (reading(word, m) & CLICK_ONLY) != 0
+        assert with_device(word, m, 0) == word && with_device(word, m, 61) == word
+        assert device_byte(with_device(word, m, 5), m) == 133
+        assert with_device(word, 255, 30) == word && device_byte(word, 0) == 0
+    }
+    let word = WINDOWS_BLOCKED
+    for i in 0..4 { word = with_device(word, MODELS[i], i.to_u8() + 1) }
+    word = windows_status(.ManyConnected, word)
+    assert windows_report(word) == .ManyConnected && word & WINDOWS_BLOCKED != 0
+    for i in 0..4 { assert device_byte(word, MODELS[i]) == 129 + i }
+    assert with_device(word, MODELS[4], 90) == word
+    assert device_byte(183 << 8, MASTER_3S) == 183 && device_byte(183 << 8, MASTER_4) == 0
+}
+
+test "missing firmware controls hide only their own pins and never masquerade as battery data" {
+    for model in MODELS {
+        let controls = Controls { motion: master(model) }
+        for slot in BUTTONS {
+            if supports(model, slot) { controls.ids[slot] = 1 }
+        }
+        assert available(controls, model) == 0
+        for slot in BUTTONS {
+            if controls.ids[slot] == 0 { continue }
+            let subset = controls
+            subset.ids[slot] = 0
+            let word = with_device(with_device(0, model, 55), model, 99, available(subset, model))
+            assert device_byte(word, model) == 128
+            let live = reading(with_device(word, model, 20), model)
+            for button in BUTTONS {
+                assert has_control(model, button, live) == (subset.ids[button] != 0)
+            }
+            if slot == 4 { assert !has_control(model, 7, live) }
+        }
+    }
+    assert reading(0x1ffff, MASTER_3S) == 0
+    assert !has_control(MASTER, 6, 0) && has_control(MASTER, 6, reading(with_device(0, MASTER, 62), MASTER))
+    assert !has_control(MASTER_2S, 5, reading(with_device(0, MASTER_2S, 64, CLICK_ONLY), MASTER_2S))
+}

@@ -1,6 +1,6 @@
 # MXBlood for Windows
 
-The Windows preview supports the same Bluetooth MX Master 3 and 3S models as the Mac app. It runs on Windows 10/11 x64 with Direct3D 12. USB receivers and ARM64 builds are outside this preview.
+The Windows preview uses the same [Bluetooth MX mouse catalog](../README.md#supported-mice) as the Mac app. It runs on Windows 10/11 x64 with Direct3D 12. USB receivers and ARM64 builds are outside this preview.
 
 ## Install and enable shortcuts
 
@@ -17,11 +17,12 @@ The Windows preview supports the same Bluetooth MX Master 3 and 3S models as the
 | Thumb click or swipe up | Task View (Win+Tab) |
 | Swipe down | Show desktop (Win+D) |
 | Swipe left / right | Previous / next desktop (Win+Ctrl+Left / Right) |
-| Wheel click, mode shift, thumb wheel | Native mouse behavior |
+| Wheel click, middle button, mode shift and thumb wheel | Native mouse behavior |
+| Wheel tilt, DPI or precision button, haptic panel | Native mouse behavior |
 
-For a swipe, hold the gesture button and move in one continuous direction. Windows ignores the first four movement reports on each press to prevent accidental swipes. A very short flick can count as a click. A recognized swipe suppresses the click on release. **Mouse default** leaves a physical button to the firmware. **No action** disables an individual thumb gesture. The Windows action for **Close window** is Alt+F4.
+On an MX Master with motion support, hold the gesture button and move in one continuous direction. Windows ignores the first four movement reports on each press to prevent accidental swipes. A very short flick can count as a click. A recognized swipe suppresses the click on release. **Mouse default** leaves a physical button to the firmware. **No action** disables an individual thumb gesture. The Windows action for **Close window** is Alt+F4.
 
-Use Ctrl+Z to undo an edit, Ctrl+P for profiles in mouse details, Ctrl+R to refresh, Ctrl+comma for settings and Esc to go back. The editor and helper use the same MXP1 profiles as macOS. Windows stores them in `%LOCALAPPDATA%\MXBlood`. The Windows equivalents of Mission Control, App Exposé and Spotlight are Task View, Show desktop and Search.
+Use Ctrl+Z to undo an edit, Ctrl+P for profiles in mouse details, Ctrl+R to refresh, Ctrl+comma for settings and Esc to go back. The editor and helper share the macOS MXP2 profile format. They can read MXP1 files and upgrade them on the next edit. Update both executables together. Windows stores them in `%LOCALAPPDATA%\MXBlood`. The Windows equivalents of Mission Control, App Exposé and Spotlight are Task View, Show desktop and Search.
 
 ## Pause, update or uninstall
 
@@ -42,7 +43,7 @@ Get-Content probe.txt
 $probe.ExitCode
 ```
 
-The probe asks for ReprogControlsV4 and battery information for four seconds. It never diverts controls or sends keyboard input. Exit 0 means a mouse answered, 3 means the live helper owns the session or HID setup failed, and 4 means no supported mouse answered. A zero battery reading means unavailable.
+The probe reads the ReprogControlsV4 button table and battery information for four seconds. The output includes the model, control IDs and thumb motion support. It never diverts controls or sends keyboard input. Exit 0 means a mouse answered, 3 means the live helper owns the session or HID setup failed, and 4 means no supported mouse answered. A zero battery reading means unavailable.
 
 ## Build from source
 

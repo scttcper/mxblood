@@ -1,0 +1,68 @@
+namespace editor
+
+// Identical catalog images share a texture even when their models use
+// different profiles. Each design has a card, detail and list asset.
+priv const DESIGNS: [str; 10] = ["3", "3s", "master", "2s", "4",
+    "anywhere-2", "anywhere-2s", "anywhere-3", "vertical", "ergo"]
+
+priv fn design(model: u8) -> u64 {
+    match model {
+        mxmap.MASTER_3 => 0
+        mxmap.MASTER_3S => 1
+        mxmap.MASTER => 2
+        mxmap.MASTER_2S => 3
+        mxmap.MASTER_4 => 4
+        mxmap.ANYWHERE_2 => 5
+        mxmap.ANYWHERE_2S => 6
+        mxmap.ANYWHERE_3 | mxmap.ANYWHERE_3S => 7
+        mxmap.VERTICAL => 8
+        _ => 9
+    }
+}
+
+priv fn two_views(model: u8) -> bool {
+    model == mxmap.VERTICAL || model == mxmap.ERGO || model == mxmap.ERGO_S
+}
+
+priv fn photo_ratio(model: u8, side: bool) -> f32 {
+    let front: [f32; 10] = [0.675, 0.675, 0.671, 0.671, 0.688, 0.631, 0.631, 0.644, 0.703, 0.773]
+    let detail: [f32; 10] = [0.6211, 0.6211, 0.6553, 0.6531, 0.6406, 0.5947, 0.5948, 0.5979, 1.5, 1.213]
+    if side { detail[design(model)] } else { front[design(model)] }
+}
+
+priv fn art_index(s: State, model: u8, side: bool) -> u64 {
+    let base = design(model) * 3
+    if side { base + 1 } else if s.page == .Devices && s.list { base + 2 } else { base }
+}
+
+priv fn needs_art(s: State, index: u64) -> bool {
+    match s.page {
+        .Devices => {
+            for model in mxmap.MODELS {
+                if index == art_index(s, model, false) && known(s, model) { return true }
+            }
+            false
+        }
+        .Setup => index == art_index(s, s.model, true) ||
+            (two_views(s.model) && index == art_index(s, s.model, false))
+        .Add | .Guide => index == art_index(s, guide_model(s), false)
+        .Settings => false
+    }
+}
+
+priv fn sync_art(mut sh: ui.Window, mut s: State) needs { std.sys.Fs, ui.WindowHost } {
+    // Release first to avoid retaining old textures during a new decode.
+    for i in 0..s.art.len() {
+        if !s.art[i].is_none() && !needs_art(s, i) {
+            sh.release_image(s.art[i])
+            s.art[i] = ui.ImageId.none()
+        }
+    }
+    let folder = if std.os.target() is .Windows { "${s.app}/artwork" } else { "${s.app}/Contents/Resources" }
+    let suffix = ["front", "side", "thumb"]
+    for i in 0..s.art.len() {
+        if s.art[i].is_none() && needs_art(s, i) {
+            s.art[i] = upload(mut sh, folder, "${DESIGNS[i / 3]}-${suffix[i % 3]}")
+        }
+    }
+}

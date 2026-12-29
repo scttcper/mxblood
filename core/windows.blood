@@ -1,6 +1,6 @@
 namespace mxmap
 
-// MXP1 stores action IDs, not key codes. Keep the Windows shortcut and
+// Profiles store action IDs. Keep the Windows shortcut and
 // its inspector label together. The helper sends the modifiers in order.
 @derive(Eq)
 pub struct WindowsKey {
@@ -47,8 +47,7 @@ test "Windows shortcuts cover every key action and leave mouse events separate" 
     assert windows_key(14).second == 16
 }
 
-// Bit 16 is the shared profile capability. Bit 17 reports the last
-// Windows input failure until a shortcut succeeds in another window.
+// Bit 17 reports a Windows input failure until a shortcut succeeds.
 pub const WINDOWS_BLOCKED: u64 = 131072
 
 // Atomic status shared by the helper and editor. A missing mapping is
@@ -62,13 +61,14 @@ pub fn windows_status(report: Report, devices: u64) -> u64 {
         .DeviceFailed => 5
         .HidFailed => 6
         .Denied => 7
+        .ManyConnected => 8
         _ => 0
     }
-    (code << 32) | PROFILE_SUPPORT | (devices & 65535)
+    (code << 32) | PROFILE_SUPPORT | (devices & 0xfffffff0ffffffff)
 }
 
 pub fn windows_report(word: u64) -> Report {
-    match word >> 32 {
+    match (word >> 32) & 15 {
         1 => .Waiting
         2 => .Connecting
         3 => .Connected
@@ -76,6 +76,7 @@ pub fn windows_report(word: u64) -> Report {
         5 => .DeviceFailed
         6 => .HidFailed
         7 => .Denied
+        8 => .ManyConnected
         _ => .Stopped
     }
 }
@@ -85,6 +86,6 @@ test "Windows helper status retains both device bytes and distinguishes a stoppe
     let devices = with_device(with_device(0, 4, 55), 3, 80)
     for report in [Report.Waiting, .Connecting, .Connected, .TwoConnected, .DeviceFailed, .HidFailed, .Denied] {
         let word = windows_status(report, devices)
-        assert windows_report(word) == report && (word & 0xffffffff) == devices + PROFILE_SUPPORT
+        assert windows_report(word) == report && (word & 0xffffffff) == devices
     }
 }

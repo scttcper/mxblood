@@ -144,11 +144,11 @@ priv fn add(s: State, mut v: ui.View<Msg>) {
     v.col("body", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
         v.row("connect", ui.Box { max_w: 850.0, h: fixed(414.0), align: .Center, style: panel(mut v) }) { mut v =>
             v.col("image", ui.Box { w: fixed(326.0), align: .Center }) { mut v =>
-                mouse_image(s, mut v, 4, false, 306.0, false)
+                mouse_image(s, mut v, guide_model(s), false, 306.0, false)
             }
             v.col("pairing", ui.Box { gap: 22.0, pad: ui.Insets { right: 28.0 } }) { mut v =>
-                text(mut v, "title", "Connect an MX Master 3 or 3S", 21.0, ui.FACE_BOLD, ink())
-                instruction(mut v, 1, "Choose a channel", "Press the Easy-Switch button under the mouse to pick a free channel.")
+                text(mut v, "title", "Connect an MX mouse", 21.0, ui.FACE_BOLD, ink())
+                instruction(mut v, 1, "Choose a channel", "Press Easy-Switch on your mouse to select a free channel.")
                 instruction(mut v, 2, "Pair over Bluetooth", "Hold Easy-Switch until its light blinks quickly, then connect the mouse in Bluetooth settings.")
                 instruction(mut v, 3, "Come back and refresh", "Select your mouse in Devices to customize its buttons.")
                 v.row("actions", ui.Box { gap: 10.0 }) { mut v =>

@@ -4,7 +4,7 @@ priv fn selected(s: State) -> u64 { mxmap.active_id(s.profiles, s.model) }
 
 priv fn current(s: State) -> mxmap.Profile { s.profiles.entries[selected(s)] }
 
-priv fn actions(s: State) -> [u8; 9] { current(s).actions }
+priv fn actions(s: State) -> [u8; 13] { current(s).actions }
 
 priv fn profile_shared(s: State, id: u64) -> bool {
     let count: u64 = 0
@@ -30,7 +30,7 @@ priv fn stored_library(dir: str) -> (mxmap.Profiles, bool) needs { std.sys.Fs } 
     if move stored is .Some(p) { return (move p, true) }
     let legacy = mxmap.Profiles {}
     legacy.entries[0].actions = mxmap.read_legacy("$dir/profile")?
-    legacy.entries[0].gestures = mxmap.read_legacy("$dir/gestures")?
+    legacy.entries[0].gestures = mxmap.gesture_backup(mxmap.read_legacy("$dir/gestures")?)
     (move legacy, false)
 }
 
@@ -44,7 +44,7 @@ priv fn use_library(mut s: State, move profiles: mxmap.Profiles, persisted: bool
     s.picker = false
     s.offset = 0.0
     s.scroll_to = .None
-    if single(actions(s)) && target(s.slot) == 4 { s.slot = 4 }
+    sync_selection(mut s)
 }
 
 priv fn read_library(mut s: State) needs { std.sys.Fs } {
@@ -129,7 +129,7 @@ priv fn name_problem(p: mxmap.Profiles, name: str, except: u64) -> str {
 }
 
 // The caller validates the name first. Rebuild the label from zero so that a
-// shorter rename round-trips through MXP1 without trailing bytes.
+// shorter rename round-trips through MXP2 without trailing bytes.
 priv fn named_entry(source: mxmap.Profile, name: str) -> mxmap.Profile {
     let entry = mxmap.Profile { actions: source.actions, gestures: source.gestures, length: name.len().to_u8() }
     for j in 0..name.len() { entry.label[j] = name.byte(j) }

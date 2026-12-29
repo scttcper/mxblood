@@ -57,25 +57,35 @@ int mx_open(bool idle, bool probe) { CHECK(!idle && !probe); return 0; }
 void mx_status(uint64_t word) { last_status = word; }
 
 bool mx_scan(int vendor, const int *ids, size_t count, int *attached, size_t slots) {
-    CHECK(vendor == 0x046d && slots == 2);
-    for (size_t i = 0; i < count; ++i) if (ids[i] == 0xb034) attached[0] = ids[i];
-    CHECK(attached[0] == 0xb034);
+    CHECK(vendor == 0x046d && slots == DEVICE_COUNT);
+    for (size_t i = 0; i < count; ++i) if (ids[i] == 0xb034) attached[3] = ids[i];
+    CHECK(attached[3] == 0xb034);
     return true;
 }
 
 static BYTE reply[20];
 bool mx_send(uint64_t slot, const BYTE *data, size_t len) {
-    // ReprogControlsV4 lookup, default buttons, unified battery, restore.
+    // ReprogControlsV4 lookup, count, control table, default buttons, unified battery, restore.
     static const BYTE sequence[][5] = {
-        {0,9,27,4}, {9,57,0,83,3}, {9,57,0,86,3}, {9,57,0,195,51},
+        {0,9,27,4}, {9,9}, {9,17,0}, {9,18,1}, {9,19,2}, {9,20,3},
+        {9,21,4}, {9,22,5}, {9,23,6}, {9,24,7}, {9,57,0,83,3}, {9,57,0,86,3}, {9,57,0,195,51},
         {0,10,16,4}, {12,26}, {9,57,0,83,2}, {9,57,0,86,2}, {9,57,0,195,34}
     };
-    CHECK(slot == 1 && len == 20 && data[0] == 17 && data[1] == 255);
+    CHECK(slot == 4 && len == 20 && data[0] == 17 && data[1] == 255);
     CHECK(request < ARRAYSIZE(sequence) && !memcmp(data + 2, sequence[request], 5));
     memcpy(reply, data, len);
     if (request == 0) reply[4] = 9;
-    if (request == 4) reply[4] = 12;
-    if (request == 5) reply[4] = 55;
+    if (request == 1) reply[4] = 8;
+    if (request >= 2 && request < 10) {
+        static const BYTE ids[] = {0x50, 0x51, 0x52, 0x53, 0x56, 0xc3, 0xc4, 0xd7};
+        unsigned row = request - 2;
+        reply[4] = 0;
+        reply[5] = ids[row];
+        reply[8] = row < 2 ? 1 : row == 7 ? 0xa0 : 0x31;
+        reply[12] = 1;
+    }
+    if (request == 13) reply[4] = 12;
+    if (request == 14) reply[4] = 55;
     ++request;
     return true;
 }
@@ -85,10 +95,10 @@ int mx_wait(uint32_t ms, BYTE *out, size_t len) {
     if (reply[0]) {
         memcpy(out, reply, 20);
         reply[0] = 0;
-        return 1;
+        return READ_EVENT + 3;
     }
-    CHECK(ms == INFINITE && request == 6 && (last_status >> 32) == 3);
-    CHECK(((last_status >> 8) & 255) == 183);
+    CHECK(ms == INFINITE && request == 15 && ((last_status >> 32) & 15) == 3);
+    CHECK((last_status & 15) == 4 && ((last_status >> 4) & 127) == 55 && (last_status & (1u << 18)));
     memset(out, 0, len);
     out[0] = 17;
     out[1] = 255;
@@ -101,7 +111,7 @@ int mx_wait(uint32_t ms, BYTE *out, size_t len) {
         out[3] = 16;
         out[4] = 255;
         out[5] = 181; // -75
-        return 1;
+        return READ_EVENT + 3;
     }
     noise = 0;
     switch (step++) {
@@ -122,7 +132,7 @@ int mx_wait(uint32_t ms, BYTE *out, size_t len) {
         case 18: return 3; // pause
         default: ExitProcess(200);
     }
-    return 1;
+    return READ_EVENT + 3;
 }
 
-void mx_close(void) { CHECK(step == 19 && batch == 7 && request == 9); }
+void mx_close(void) { CHECK(step == 19 && batch == 7 && request == 18); }

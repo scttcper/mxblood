@@ -4,8 +4,9 @@ namespace editor
 priv struct Diagram {
     w: f32
     h: f32
-    photo_w: f32
-    photo_h: f32
+    model: u8
+    front_h: f32
+    side_h: f32
     box_w: f32
     inset: f32
 }
@@ -18,27 +19,89 @@ priv struct Link {
     left: bool
 }
 
-priv fn diagram_size(w: f32, h: f32) -> Diagram {
+priv const VIEW_GAP: f32 = 14.0
+
+priv fn diagram_size(w: f32, h: f32, model: u8 = mxmap.MASTER_3S) -> Diagram {
     let inset = std.num.min<f32>(36.0, w * 0.032)
     let box_w = std.num.max<f32>(164.0, std.num.min<f32>(182.0, w * 0.222))
-    let photo_w = std.num.min<f32>((h - 42.0) * 636.0 / 1024.0, w - (box_w + inset + 18.0) * 2.0)
-    let photo_h = photo_w * 1024.0 / 636.0
-    Diagram { w, h, photo_w, photo_h, box_w, inset }
+    let width = w - (box_w + inset + 18.0) * 2.0
+    let space = h - 42.0
+    let front_h = if two_views(model) { std.num.min<f32>(space * 0.60, width / photo_ratio(model, false)) } else { 0.0 }
+    let room = if front_h > 0.0 { space - front_h - VIEW_GAP } else { space }
+    let side_h = std.num.min<f32>(room, width / photo_ratio(model, true))
+    Diagram { w, h, model, front_h, side_h, box_w, inset }
 }
 
-// Anchors are in the original 636 x 1024 artwork, not window coordinates.
-priv fn link(d: Diagram, slot: u64) -> Link {
-    let (px, py, level, left): (f32, f32, f32, bool) = match slot {
-        0 => (270.0, 568.0, 0.50, true)
-        1 => (235.0, 451.0, 0.24, true)
-        2 => (434.0, 203.0, 0.22, false)
-        3 => (505.0, 384.0, 0.48, false)
-        4 => (49.0, 611.0, 0.76, true)
-        _ => (314.0, 480.0, 0.74, false)
+// X and Y are fractions of the specific product photograph. The third
+// coordinate spaces labels independently of closely packed buttons.
+priv fn anchor(model: u8, slot: u64) -> (f32, f32, f32, bool) {
+    match model {
+        mxmap.MASTER | mxmap.MASTER_2S => match slot {
+            0 => (0.465, 0.670, 0.53, true)
+            1 => (0.442, 0.590, 0.27, true)
+            2 => (0.700, 0.202, 0.22, false)
+            3 => (0.767, 0.373, 0.48, false)
+            4 => (0.128, 0.692, 0.79, true)
+            _ => (0.421, 0.473, 0.74, false)
+        }
+        mxmap.MASTER_4 => match slot {
+            0 => (0.476, 0.588, 0.62, true)
+            1 => (0.435, 0.492, 0.38, true)
+            2 => (0.718, 0.232, 0.22, false)
+            3 => (0.805, 0.425, 0.48, false)
+            4 => (0.404, 0.392, 0.14, true)
+            9 => (0.257, 0.660, 0.86, true)
+            _ => (0.557, 0.505, 0.74, false)
+        }
+        mxmap.ANYWHERE_2 | mxmap.ANYWHERE_2S => match slot {
+            0 => (0.200, 0.560, 0.71, true)
+            1 => (0.152, 0.397, 0.45, true)
+            2 => (0.721, 0.332, 0.53, false)
+            10 => (0.495, 0.175, 0.19, true)
+            _ => (0.795, 0.175, 0.22, false)
+        }
+        mxmap.ANYWHERE_3 | mxmap.ANYWHERE_3S => match slot {
+            0 => (0.277, 0.584, 0.64, true)
+            1 => (0.233, 0.450, 0.36, true)
+            2 => (0.635, 0.182, 0.24, false)
+            _ => (0.710, 0.343, 0.52, false)
+        }
+        mxmap.VERTICAL => match slot {
+            0 => (0.620, 0.224, 0.53, true)
+            1 => (0.534, 0.300, 0.81, true)
+            2 => (0.706, 0.184, 0.18, false)
+            _ => (0.436, 0.525, 0.46, false)
+        }
+        mxmap.ERGO | mxmap.ERGO_S => match slot {
+            0 => (0.273, 0.239, 0.62, true)
+            1 => (0.269, 0.115, 0.14, true)
+            2 => (0.529, 0.244, 0.39, false)
+            10 => (0.403, 0.183, 0.38, true)
+            11 => (0.655, 0.183, 0.13, false)
+            _ => (0.507, 0.333, 0.78, false)
+        }
+        _ => match slot {
+            0 => (0.425, 0.555, 0.50, true)
+            1 => (0.369, 0.440, 0.24, true)
+            2 => (0.682, 0.198, 0.22, false)
+            3 => (0.794, 0.375, 0.48, false)
+            4 => (0.077, 0.597, 0.76, true)
+            _ => (0.494, 0.469, 0.74, false)
+        }
     }
+}
+
+priv fn link(d: Diagram, slot: u64) -> Link {
+    let (px, py, level, left) = anchor(d.model, slot)
     let x = if left { d.inset } else { d.w - d.inset - d.box_w }
-    let y = d.h * 0.5 + (level - 0.5) * d.photo_h
-    let pin = ui.canvas.Pt.new((d.w - d.photo_w) * 0.5 + px * d.photo_w / 636.0, (d.h - d.photo_h) * 0.5 + py * d.photo_h / 1024.0)
+    let split = d.front_h > 0.0
+    let height = d.side_h + if split { d.front_h + VIEW_GAP } else { 0.0 }
+    let side = !split || (if d.model == mxmap.VERTICAL { slot < 2 } else { slot == 12 })
+    let photo_h = if side { d.side_h } else { d.front_h }
+    let photo_w = photo_h * photo_ratio(d.model, side)
+    let top = (d.h - height) * 0.5 + if split && side { d.front_h + VIEW_GAP } else { 0.0 }
+    let y = d.h * 0.5 + (level - 0.5) * height
+    let pin = ui.canvas.Pt.new(d.w * 0.5 + (px - 0.5) * photo_w, top + py * photo_h)
     Link { x, y, pin, left }
 }
 
@@ -75,28 +138,28 @@ priv fn callout(s: State, mut v: ui.View<Msg>, d: Diagram, slot: u64) {
     let l = link(d, slot)
     let selected = target(s.slot) == slot
     let fg = if selected { blue() } else { ink() }
-    let gestures = slot == 4 && !single(actions(s))
-    let id: u8 = if slot == 9 { 0 } else { actions(s)[slot] }
+    let gestures = slot == 4 && multi_gesture(s)
+    let id: u8 = if slot == mxmap.THUMB_WHEEL { 0 } else { actions(s)[slot] }
     let icon = if gestures { "arrow.up.and.down.and.arrow.left.and.right" } else { action_icon(slot, id) }
-    let label = if gestures { "5 directions" } else if slot == 9 { "Horizontal scroll" } else { assigned(s, slot) }
+    let label = if gestures { "5 directions" } else if slot == mxmap.THUMB_WHEEL { "Horizontal scroll" } else { assigned(s, slot) }
     v.col("callout-$slot", offset(l.x, l.y - 30.0)) { mut v =>
         v.col("item", ui.Box {
             w: fixed(d.box_w), h: fixed(60.0), justify: .Center, pad: ui.Insets.xy(10.0, 0.0), gap: 4.0
             style: label_skin(mut v, selected)
         }) { mut v =>
-            text(mut v, "button", mxmap.control_name(slot), 12.5, ui.FACE_MEDIUM, muted())
+            text(mut v, "button", mxmap.control_name(slot, s.model), 12.5, ui.FACE_MEDIUM, muted())
             v.row("mapping", ui.Box { gap: 3.0, align: .Center }) { mut v =>
                 symbol(mut v, "symbol", icon, 14.0, fg)
-                let size: f32 = if slot == 9 || (!gestures && id == 5) {
+                let size: f32 = if slot == mxmap.THUMB_WHEEL || (!gestures && id == 5) {
                     if d.box_w < 171.0 { 12.0 } else { 12.5 }
                 } else if d.box_w < 171.0 { 13.0 } else { 14.0 }
                 text(mut v, "action", label, size, ui.FACE_MEDIUM, fg)
                 v.space()
-                symbol(mut v, "open", if slot == 9 { "info.circle" } else { "chevron.right" }, 10.0, muted())
+                symbol(mut v, "open", if slot == mxmap.THUMB_WHEEL { "info.circle" } else { "chevron.right" }, 10.0, muted())
             }
         }
         v.on_click(.Select(slot))
-        v.describe(selection(selected), "${mxmap.control_name(slot)}, $label")
+        v.describe(selection(selected), "${mxmap.control_name(slot, s.model)}, $label")
     }
     v.col("pin-$slot", offset(l.pin.x - 14.0, l.pin.y - 14.0)) { mut v =>
         v.col("hit", ui.Box { w: fixed(28.0), h: fixed(28.0), align: .Center, justify: .Center }) { mut v =>
@@ -107,13 +170,12 @@ priv fn callout(s: State, mut v: ui.View<Msg>, d: Diagram, slot: u64) {
             }) })
         }
         v.on_click(.Select(slot))
-        v.describe(selection(selected), "Select ${mxmap.control_name(slot)}, $label")
+        v.describe(selection(selected), "Select ${mxmap.control_name(slot, s.model)}, $label")
     }
 }
 
 priv fn diagram(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
-    let d = diagram_size(w, h - 36.0)
-    let ids: [u64; 6] = [1, 0, 4, 2, 3, 9]
+    let d = diagram_size(w, h - 36.0, s.model)
     let selected = target(s.slot)
     v.col("diagram", ui.Box { h: .Fill }) { mut v =>
         profile_row(s, mut v, s.model)
@@ -124,14 +186,22 @@ priv fn diagram(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
         }) { mut v =>
             v.stack("map", ui.Box.fixed(d.w, d.h)) { mut v =>
                 v.col("image", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    mouse_image(s, mut v, s.model, true, d.photo_h, false)
+                    if d.front_h > 0.0 {
+                        mouse_image(s, mut v, s.model, false, d.front_h, false)
+                        v.spacer("views", .Fill, fixed(VIEW_GAP))
+                    }
+                    mouse_image(s, mut v, s.model, true, d.side_h, false)
                 }
                 v.canvas("lines", ui.Size { w: d.w, h: d.h }) { mut c, _ =>
-                    for i in ids { if i != selected { trace(mut c, d, i, false) } }
-                    trace(mut c, d, selected, true)
+                    for i in 0..(mxmap.THUMB_WHEEL + 1) {
+                        if i == target(i) && i != selected && visible_control(s, i) { trace(mut c, d, i, false) }
+                    }
+                    if visible_control(s, selected) { trace(mut c, d, selected, true) }
                 }
                 v.decorative()
-                for slot in ids { callout(s, mut v, d, slot) }
+                for slot in 0..(mxmap.THUMB_WHEEL + 1) {
+                    if slot == target(slot) && visible_control(s, slot) { callout(s, mut v, d, slot) }
+                }
             }
         }
     }

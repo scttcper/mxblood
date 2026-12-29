@@ -19,7 +19,7 @@ priv extern service System {
     fn win_directory(mut path: [u8]) -> u64 = "mx_directory"
     fn win_login(change: i32) -> i64 = "mx_login"
     fn win_bluetooth() -> bool = "mx_bluetooth"
-    fn win_inventory(vendor: i32, pid: i32) -> i32 = "mx_inventory"
+    fn win_inventory(vendor: i32, products: [i32], mut states: [i32]) -> bool = "mx_inventory"
     fn win_menu() -> u64 = "mx_menu"
     fn win_add(menu: u64, id: i32, title: [u8], checked: bool) = "mx_add"
     fn win_popup(menu: u64, x: f32, y: f32) -> i32 = "mx_popup"
@@ -301,8 +301,8 @@ priv fn open_access_settings() -> bool needs { std.sys.Process } {
 // Bluetooth devices never leave this function or get written to disk.
 @derive(Copy, Eq)
 priv struct Inventory {
-    known: u8 = 0
-    connected: u8 = 0
+    known: u16 = 0
+    connected: u16 = 0
 }
 
 // system_profiler uses four hexadecimal digits, including leading zeros.
@@ -320,9 +320,18 @@ priv fn inventory_model(title: str, pid: str, vendor: str) -> u8 {
     if !vendor.is_empty() && bluetooth_id(vendor) != mxmap.LOGITECH { return 0 }
     if !pid.is_empty() { return mxmap.model_for_pid(bluetooth_id(pid)) }
     // macOS often omits both IDs for paired mice that are offline.
+    let unbranded = std.text.strip_prefix(title, "Logitech ") ?? title
+    let label = std.text.strip_prefix(unbranded, "Wireless Mouse ") ?? unbranded
     for model in mxmap.MODELS {
         let name = mxmap.name(model)
-        if title == name || title.starts_with("$name ") { return model }
+        if std.text.eq_ignore_ascii_case(label, name) { return model }
+        if label.len() <= name.len() || label.byte(name.len()) != 32 { continue }
+        if !std.text.eq_ignore_ascii_case(label[0..name.len()], name) { continue }
+        // Avoid treating an unknown generation as the original Master.
+        let suffix = label[name.len() + 1..label.len()]
+        for variant in ["M", "B", "Mac", "for Mac", "for Business", "Mouse", "Bluetooth Edition", "Advanced", "Plus"] {
+            if std.text.eq_ignore_ascii_case(suffix, variant) { return model }
+        }
     }
     0
 }

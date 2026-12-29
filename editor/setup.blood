@@ -5,8 +5,8 @@ priv fn target(slot: u64) -> u64 {
 }
 
 priv fn assigned(s: State, slot: u64) -> str {
-    if slot == 9 { return mxmap.assignment(9, 0) }
-    mxmap.assignment(slot, actions(s)[slot])
+    if slot == mxmap.THUMB_WHEEL { return mxmap.assignment(slot, 0) }
+    mxmap.assignment(slot, actions(s)[slot], s.model)
 }
 
 priv fn action_icon(slot: u64, id: u8) -> str {
@@ -28,7 +28,10 @@ priv fn action_icon(slot: u64, id: u8) -> str {
         15 => "chevron.right.square"
         16 => "computermouse"
         _ => {
-            if slot == 9 { return "arrow.left.and.right" }
+            if slot == mxmap.THUMB_WHEEL { return "arrow.left.and.right" }
+            if slot == 10 { return "arrow.left" }
+            if slot == 11 { return "arrow.right" }
+            if slot == 9 || slot == 12 { return "hand.tap" }
             if slot == 3 { return "arrow.up.arrow.down" }
             if slot < 3 { return "computermouse" }
             "nosign"
@@ -47,7 +50,7 @@ priv fn setup(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
         if s.undo.is_some() {
             button(mut v, "undo", "arrow.uturn.backward", "Undo", false, .Undo)
         }
-        if actions(s) != mxmap.defaults() { button(mut v, "reset", "arrow.counterclockwise", "Restore defaults", false, .Reset) }
+        if restored(s) != current(s) { button(mut v, "reset", "arrow.counterclockwise", "Restore defaults", false, .Reset) }
         done(mut v, .Devices)
     }
     rule(mut v, "header-line")
@@ -58,7 +61,7 @@ priv fn setup(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
         diagram(s, mut v, canvas_w, canvas_h)
         v.rect("edge", ui.Box { w: fixed(1.0), h: .Fill, style: fill(mut v, line()) })
         v.col("inspector", ui.Box { w: fixed(sidebar), h: .Fill, style: fill(mut v, surface()) }) { mut v =>
-            if s.picker && s.slot < 9 { choices(s, mut v, canvas_h) }
+            if s.picker && s.slot < mxmap.THUMB_WHEEL { choices(s, mut v, canvas_h) }
             else { inspector(s, mut v, canvas_h) }
         }
     }

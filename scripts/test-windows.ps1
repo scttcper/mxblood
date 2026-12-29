@@ -43,7 +43,8 @@ if ($SkipGpu) { return }
 $preview = Join-Path (Split-Path $Folder) 'previews'
 New-Item -ItemType Directory -Force $preview | Out-Null
 $pages = @{
-    devices = '--list'; setup = '--setup'; actions = '--setup --picker'
+    devices = '--list'; grid = '--all'; setup = '--setup'; actions = '--setup --picker'
+    anywhere = '--setup --model=7'; vertical = '--setup --model=10'; ergo = '--setup --model=12'
     guide = '--guide --fresh --empty'; preferences = '--settings'
 }
 foreach ($page in $pages.Keys) {

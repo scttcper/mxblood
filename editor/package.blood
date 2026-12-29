@@ -1,6 +1,6 @@
 Package {
     name: "editor"
-    version: "0.4.3"
+    version: "0.5.0"
     entry: "editor.main"
     windows: Windows { icon: "MXBlood.ico", product: "MXBlood", description: "MXBlood" }
     ffi: Ffi {

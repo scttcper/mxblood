@@ -7,47 +7,6 @@ priv fn upload(mut sh: ui.Window, dir: str, name: str) -> ui.ImageId needs { std
     sh.upload_image(img.pixels, img.w.to_u64(), img.h.to_u64())
 }
 
-// Only the open editor owns textures. Upload the current view’s assets and
-// release obsolete textures when switching pages or selecting another model.
-priv fn needs_art(s: State, index: u64) -> bool {
-    match s.page {
-        .Devices => {
-            for model in mxmap.MODELS {
-                if known(s, model) && index == art_index(s, model, false) { return true }
-            }
-            false
-        }
-        .Setup => index == art_index(s, s.model, true)
-        .Add => index == art_index(s, 4, false)
-        .Guide => index == art_index(s, guide_model(s), false)
-        .Settings => false
-    }
-}
-
-// The slot mouse_image draws from. List rows only need thumbnails.
-priv fn art_index(s: State, model: u8, side: bool) -> u64 {
-    if s.page == .Devices && s.list && !side { return if model == 3 { 5 } else { 4 } }
-    let front: u64 = if model == 3 { 2 } else { 0 }
-    if side { front + 1 } else { front }
-}
-
-priv fn sync_art(mut sh: ui.Window, mut s: State) needs { std.sys.Fs, ui.WindowHost } {
-    let files = ["3s-front", "3s-side", "3-front", "3-side", "3s-thumb", "3-thumb"]
-    // Release first so a page change does not retain old art while decoding new art.
-    for i in 0..6 {
-        if !needs_art(s, i) && !s.art[i].is_none() {
-            sh.release_image(s.art[i])
-            s.art[i] = ui.ImageId.none()
-        }
-    }
-    for i in 0..6 {
-        if needs_art(s, i) && s.art[i].is_none() {
-            let folder = if std.os.target() is .Windows { "${s.app}/artwork" } else { "${s.app}/Contents/Resources" }
-            s.art[i] = upload(mut sh, folder, files[i])
-        }
-    }
-}
-
 // Route the track and paging keys through the same clipped scroll view as the wheel.
 // This is an input to the editor scene only. It never enters the macOS event stream.
 priv fn sync_scroll(mut scene: ui.Scene<Msg>, mut s: State) {
@@ -156,7 +115,7 @@ priv fn open_editor(app: str, product: str, version: str, args: Vec<str>) -> u8 
         if !alive { break }
         // Modal resizing reuses the layout. Recompute diagram pins, the
         // picker scrollbar and guide proportions at the final size.
-        if scene.vp() != size && (s.page == .Setup || s.page == .Guide) { scene.invalidate() }
+        if scene.vp() != size && (s.page == .Setup || s.page == .Guide || s.page == .Devices) { scene.invalidate() }
         if offscreen {
             // Preview input must never trigger login, permission or file changes.
             s.queue.clear()
@@ -166,7 +125,7 @@ priv fn open_editor(app: str, product: str, version: str, args: Vec<str>) -> u8 
         if !s.queue.is_empty() {
             let pending = std.mem.take(mut s.queue)
             for msg in pending {
-                let anchor: Option<ui.Rect> = if msg is .Profiles(model) { scene.rect_of(profile_control(s, model)) } else { .None }
+                let anchor: Option<ui.Rect> = if msg is .Profiles(model) { scene.rect_of(profile_control(s, model, scene.vp().w)) } else { .None }
                 update(mut s, msg, anchor)
             }
             sync_art(mut sh, mut s)

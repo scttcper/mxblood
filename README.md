@@ -1,38 +1,40 @@
 # MXBlood
 
-Map the buttons and thumb gestures on your Logitech **MX Master 3 or 3S**. MXBlood connects over Bluetooth on Apple silicon Macs with macOS 15 or later and on [Windows 10/11 x64](docs/windows.md) (preview).
+Customize the buttons on your Logitech **MX Master, MX Anywhere, MX Vertical or MX Ergo**. MXBlood connects over Bluetooth on Apple silicon Macs with macOS 15 or later and on [Windows 10/11 x64](docs/windows.md) (preview).
 
 | Overview | Mouse details |
 | :---: | :---: |
-| [![Devices showing an MX Master 3S at 55% and an offline MX Master 3](docs/images/overview.png)](docs/images/overview.png) | [![MX Master 3S diagram with five thumb gestures and their assigned actions](docs/images/mouse-details.png)](docs/images/mouse-details.png) |
+| [![Devices showing an MX Master 4 at 55% and an offline MX Ergo S](docs/images/overview.png)](docs/images/overview.png) | [![MX Master 4 with its gesture button, haptic panel and assigned shortcuts](docs/images/mouse-details.png)](docs/images/mouse-details.png) |
 
 - **[About 2 MB of RAM when idle on macOS.](docs/development.md#memory)** Start at login and keep your shortcuts active with the editor closed.
-- **Map a button by clicking it on the mouse diagram.** Give the thumb button a click and four swipes. Edits save immediately. Press ⌘Z on Mac or Ctrl+Z on Windows to undo.
+- **Map a button by clicking it on the mouse diagram.** On compatible MX Masters, assign a click and four swipes to the thumb button. Edits save immediately. Press ⌘Z on Mac or Ctrl+Z on Windows to undo.
 - **Switch profiles from Devices.** Choose a saved profile, start fresh or duplicate your current shortcuts. You can even edit a mouse while it’s offline.
 
 Built with [Blood](https://blood-lang.org/) and [Blood UI](https://github.com/anomalyco/blood/tree/HEAD/pkg/ui). No account, menu bar item or network service.
 
-## Install
+## Install from a release
 
-### Windows preview
+1. Open the [latest GitHub release](https://github.com/scttcper/mxblood/releases/latest) and download the file for your computer under **Assets**.
+   - **Mac** · Open the signed, notarized `-arm64.dmg`, drag **MXBlood** to **Applications**, then eject the disk image.
+   - **Windows x64** · Run the `-windows-x64-setup.exe` installer. The Windows preview is unsigned and may trigger a warning. A [portable ZIP](docs/windows.md#pause-update-or-uninstall) is also available.
+2. Pair your mouse over **Bluetooth** and quit any other utility that remaps its buttons.
+3. Open **MXBlood** from Applications or Start. Follow the [macOS setup guide](#set-up-macos-shortcuts) or choose **Enable shortcuts** on Windows. Select your mouse to start mapping buttons.
 
-Run **MXBlood-…-windows-x64-setup.exe**, then open **MXBlood** from Start and choose **Enable shortcuts**. The installer works without administrator access. **Start at login** is optional. A portable ZIP is also available. See [Windows installation, upgrades and building from source](docs/windows.md).
+Already using MXBlood? Follow the upgrade steps for [macOS](docs/releasing.md#updating-an-installed-copy) or [Windows](docs/windows.md#pause-update-or-uninstall) to update the background helper too.
 
-### macOS from source
+## Install from source
 
-Until the first signed release, use a local build. Install Apple’s Command Line Tools, then run this in the project folder.
+Install Apple’s Command Line Tools on Mac (`xcode-select --install`) or the [Windows build tools](docs/windows.md#build-from-source). Both builds download and verify the pinned Blood compiler automatically.
 
 ```sh
-./install.sh
+git clone https://github.com/scttcper/mxblood.git
+cd mxblood
 ```
 
-The installer builds MXBlood and installs it in **Applications**. If the [pinned Blood compiler](workspace.blood) is missing, the installer downloads it into `.tools/` and [checks its SHA-256 digest](scripts/blood.sha256). Open **MXBlood** there. A fresh install won’t launch the app or request access. [Updating an existing copy?](docs/development.md#build-and-update)
+- **Mac** · Run `./install.sh`, then open **MXBlood** from Applications. For an existing local build, [update both the editor and helper](docs/development.md#build-and-update). Use the signed DMG to update a signed installation.
+- **Windows** · Run `pwsh -File .\build.ps1 -Test -Installer` in PowerShell, then run the setup EXE in `build\`.
 
-### macOS from a release
-
-When a signed DMG is available on [Releases](https://github.com/scttcper/mxblood/releases), open it, drag **MXBlood** onto **Applications**, eject the disk image and open MXBlood from Applications. Files ending in `-preview.dmg` are local test builds without Apple notarization.
-
-### Set up macOS shortcuts
+## Set up macOS shortcuts
 
 1. Pair your mouse over Bluetooth. Quit any other utility that remaps its buttons.
 2. Choose **Request Access…** in the setup guide. The helper **MXBlood Shortcuts.app** sends the keystrokes. Grant access only if you trust it with broad control of your Mac.
@@ -56,9 +58,26 @@ If **Check Access** still fails after an update and the helper is already enable
 
 </details>
 
+## Supported mice
+
+Use a direct **Bluetooth** connection. Every model below has back and forward buttons and a middle button or wheel click. The diagram shows the extra controls for that model.
+
+| Model | Additional controls |
+| --- | --- |
+| MX Master, MX Master 2S, 3 and 3S | Mode shift and gesture button |
+| MX Master 4 | Mode shift, gesture button and haptic panel press |
+| MX Anywhere 2 and 2S | Left and right wheel tilt |
+| MX Anywhere 3 and 3S | Mode shift |
+| MX Vertical | DPI button |
+| MX Ergo and Ergo S | Left and right wheel tilt and precision button |
+
+MXBlood checks the controls the mouse actually reports. Older MX Masters may offer a click without swipes. The Master thumb wheel keeps its native horizontal scroll. The haptic panel can trigger a shortcut, with feedback left to the mouse.
+
+We’ve tested the MX Master 3S on a Mac. Other models have varying levels of hardware testing. See the [tested layouts and Bluetooth product IDs](docs/development.md#checking-another-mouse) before relying on a new model. This build handles up to four connected mice at once. Bolt and Unifying receivers, wired mice, the original Anywhere Mouse MX and Performance MX are outside the Bluetooth support listed here.
+
 ## Customize your mouse
 
-Select a mouse, then click a dot or label on the diagram. Choose the action you want. For example, select **Gesture button → Left** and change **Previous desktop** to **Previous tab**. Press ⌘Z or Ctrl+Z to undo the last edit.
+Select a mouse, then click a dot or label on the diagram. Choose the action you want. For example, on an MX Master with swipe support, select **Gesture button → Left** and change **Previous desktop** to **Previous tab**. Press ⌘Z or Ctrl+Z to undo the last edit.
 
 | Control | Default action on macOS |
 | --- | --- |
@@ -66,7 +85,8 @@ Select a mouse, then click a dot or label on the diagram. Choose the action you 
 | Thumb click or swipe up | Mission Control |
 | Swipe down | App Exposé |
 | Swipe left or right | Previous or next desktop |
-| Wheel click and mode shift | Native middle click and scroll mode |
+| Wheel click, middle button and mode shift | Mouse default |
+| Wheel tilt, precision button, DPI button and haptic panel | Mouse default |
 | Thumb wheel | Native horizontal scrolling |
 
 Hold the thumb button while moving the mouse to swipe. **Use one action for all gestures** makes every direction follow the click. **Customize gestures** restores your previous directions. Desktop actions depend on the corresponding Control-arrow shortcuts in macOS.
@@ -78,9 +98,9 @@ The active profile appears on each device card and in [list view](docs/images/li
 - **New Profile…** starts with MXBlood’s original shortcuts, even if you’ve edited **Default**.
 - **Duplicate “Work”…** copies Work’s buttons and gestures, including any swipe directions you’ve turned off. You can edit the copy independently.
 
-Creating a profile switches only the selected model. Choose the same profile on another model to share changes. The **Shared** label means edits apply everywhere that profile is selected.
+Creating a profile switches only the selected model. Choose the same profile on another model to share changes. The **Shared** label means edits apply everywhere that profile is selected. **Restore defaults** resets just the controls shown for the selected mouse. Other models using that profile keep their extra bindings.
 
-You can keep 16 named profiles. Profiles apply across apps, and mice of the same model share a selection. USB receivers, per-app rules and custom key combinations aren’t supported.
+You can keep 16 named profiles. Profiles apply across apps, and mice of the same model share a selection. Per-app rules and custom key combinations aren’t supported.
 
 ## Uninstall on macOS
 

@@ -5,11 +5,12 @@ test "profiles load old shortcuts unchanged and follow each model on relaunch" {
         let legacy = defaults()
         legacy[0] = 7
         std.sys.Fs.write("profile", [7, 2, 0, 0, 3, 3, 4, 5, 6])?
-        assert load_mappings() == [legacy, legacy]
-        let p = Profiles { selected: [0, 2], private_used: 2 }
+        assert load_mappings() == [legacy; 12]
+        let p = Profiles { private_used: 2 }
+        p.selected[1] = 2
         p.entries[0].actions = legacy
         p.entries[2].actions[0] = 8
-        p.entries[2].gestures[6] = 11
+        p.entries[2].gestures[2] = 11
         let bytes = encode_profiles(p)
         assert decode_profiles(bytes.view_of()) == .Some(move p)
         std.sys.Fs.write("profiles", bytes)?
@@ -17,22 +18,24 @@ test "profiles load old shortcuts unchanged and follow each model on relaunch" {
         assert last[0] == legacy && last[1][0] == 8
         std.sys.Fs.write("profiles", [0, 1])?
         assert load_mappings(last) == last
-        assert load_mappings() == [defaults(); 2]
-        std.sys.Fs.write("profiles", Vec.filled<u8>(1225, 1))?
+        assert load_mappings() == [defaults(); 12]
+        std.sys.Fs.write("profiles", Vec.filled<u8>(1237, 1))?
         assert load_mappings(last) == last
     }
 }
 
 test "corrupt, crossed or incomplete profile selections cannot send other actions" {
-    let p = Profiles { count: 4, selected: [3, 3] }
+    let p = Profiles { count: 4 }
+    p.selected[0] = 3
+    p.selected[1] = 3
     p.entries[3].label[0] = 65
     p.entries[3].length = 1
     let b = encode_profiles(p)
     assert decode_profiles(b.view_of()) == .Some(move p)
     for i in 0..b.len() { assert decode_profiles(b[0..i]).is_none() }
     let invalid: [(u64, u8); 13] = [
-        (0, 0), (3, 50), (4, 2), (5, 4), (6, 4), (7, 1), (6, 2),
-        (6, 1), (7, 2), (8, 17), (17, 255), (218, 46), (219, 255)
+        (0, 0), (3, 51), (4, 2), (5, 4), (6, 4), (7, 1), (8, 2),
+        (8, 1), (9, 2), (20, 17), (33, 255), (230, 46), (231, 255)
     ]
     for (i, value) in invalid {
         let original = b[i]
@@ -46,15 +49,77 @@ test "corrupt, crossed or incomplete profile selections cannot send other action
 
 test "damaged legacy data never merges two private mappings" {
     provide { std.sys.MemFs } {
-        let last = [defaults(); 2]
+        let last = [defaults(); 12]
         last[0][0] = 7
         last[1][0] = 8
-        assert load_mappings(last) == [defaults(); 2]
+        assert load_mappings(last) == [defaults(); 12]
         std.sys.Fs.write("profile", [1, 2])?
         assert load_mappings(last) == last
         std.sys.Fs.write("profile", [1, 2, 0, 0, 3, 3, 4, 5, 255])?
         assert load_mappings(last) == last
         std.sys.Fs.write("profile", Vec.filled<u8>(1024, 8))?
         assert load_mappings(last) == last
+    }
+}
+
+test "MXP1 named, private and suspended bindings survive migration without selecting them on new models" {
+    let old: [u8; 264] = [0; 264]
+    let header: [u8; 8] = [77, 88, 80, 49, 4, 1, 1, 3]
+    for i in 0..8 { old[i] = header[i] }
+    old[8] = 7
+    old[72] = 11
+    old[200] = 6
+    old[217] = 15
+    old[218] = 1
+    old[219] = 65
+    let p = decode_profiles(old).get()?
+    assert active_id(p, MASTER_3) == 1 && active_id(p, MASTER_3S) == 3
+    assert resolved(p)[0][0] == 11 && resolved(p)[1][0] == 6
+    assert p.entries[3].gestures[4] == 15 && p.entries[3].label[0] == 65
+    for model in MODELS {
+        let index = model_index(model).get()?
+        if index < 2 { continue }
+        assert private_id(model) == 0 && !can_select(p, model, 1) && !can_select(p, model, 2)
+        assert active_id(p, model) == 0 && resolved(p)[index][0] == 7
+        assert can_select(p, model, 3)
+    }
+    p.selected[model_index(ERGO_S).get()?] = 3
+    p.entries[3].actions[12] = 14
+    let bytes = encode_profiles(p)
+    assert bytes[3] == 50 && decode_profiles(bytes.view_of()) == .Some(move p)
+}
+
+test "every model can independently select a different named profile" {
+    let p = Profiles { count: 15 }
+    for model in MODELS {
+        let i = model_index(model).get()?
+        let id = i + FIRST_NAMED
+        p.entries[id].length = 1
+        p.entries[id].label[0] = 65 + i.to_u8()
+        p.entries[id].actions[0] = i.to_u8() + 1
+        p.selected[i] = id.to_u8()
+    }
+    let data = encode_profiles(p)
+    let decoded = decode_profiles(data.view_of()).get()?
+    let maps = resolved(decoded)
+    for i in 0..MODELS.len() { assert maps[i][0] == i.to_u8() + 1 }
+    assert !can_select(decoded, 0, 0) && !can_select(decoded, 255, 3)
+}
+
+test "a full MXP2 library fits the disk limit and preserves the last named profile" {
+    provide { std.sys.MemFs } {
+        let p = Profiles { count: PROFILE_LIMIT.to_u8() }
+        for i in FIRST_NAMED..PROFILE_LIMIT {
+            p.entries[i].length = NAME_LIMIT.to_u8()
+            p.entries[i].label = [65; 45]
+            p.entries[i].label[0] = 65 + i.to_u8()
+            p.entries[i].actions[12] = 7
+        }
+        p.selected[11] = p.count - 1
+        let data = encode_profiles(p)
+        assert data.len() == 20 + PROFILE_LIMIT * 64
+        std.sys.Fs.write("profiles", data)?
+        assert read_profiles("profiles")? == .Some(move p)
+        assert load_mappings()[11][12] == 7
     }
 }

@@ -1,54 +1,5 @@
 namespace mxmap
 
-// HID++ encodes each ControlID as two bytes in network order. The list
-// follows the five physical profile slots shared by the Master 3 and 3S.
-pub const CONTROL_IDS: [u16; 5] = [83, 86, 82, 196, 195]
-
-pub fn control_id(hi: u8, lo: u8) -> u16 { (hi.to_u16() << 8) | lo.to_u16() }
-
-// The UI refers to physical controls by their profile slot. The gesture
-// directions share a single physical target and the thumb wheel is read-only.
-pub fn control_name(slot: u64) -> str {
-    match slot {
-        0 => "Rear button"
-        1 => "Front button"
-        2 => "Wheel click"
-        3 => "Mode shift"
-        4 => "Gesture button"
-        5 => "Up"
-        6 => "Down"
-        7 => "Left"
-        8 => "Right"
-        _ => "Thumb wheel"
-    }
-}
-
-// Build a long HID++ report. Feature zero discovers ReprogControlsV4.
-// Only change temporary diversion, never persistent device memory.
-pub fn request(feature: u8, slot: u8, enable: bool, mut report: [u8]) -> bool {
-    if report.len() != 20 || slot.to_u64() >= CONTROL_IDS.len() { return false }
-    for i in 0..20 { report[i] = 0 }
-    report[0] = 17
-    report[1] = 255
-    report[2] = feature
-    if feature == 0 {
-        report[3] = 9
-        report[4] = 27
-        report[5] = 4
-    } else {
-        report[3] = 57
-        let cid = CONTROL_IDS[slot.to_u64()]
-        report[4] = (cid >> 8).to_u8()
-        report[5] = (cid & 255).to_u8()
-        report[6] = if slot == 4 {
-            if enable { 51 } else { 34 }
-        } else {
-            if enable { 3 } else { 2 }
-        }
-    }
-    true
-}
-
 priv fn signed_delta(hi: u8, lo: u8) -> i64 {
     let n = hi.to_i64() * 256 + lo.to_i64()
     if n >= 32768 { n - 65536 } else { n }
@@ -58,69 +9,70 @@ priv fn magnitude(n: i64) -> i64 {
     if n < 0 { -n } else { n }
 }
 
-// State per device: five pressed flags, accumulated X/Y, latched slot.
-// A direction fires once at threshold. Lifting after a swipe cannot tap.
-pub fn input(feature: u8, report: [u8], mut state: [i64], actions: [u8]) -> u64 {
-    if feature == 0 || report.len() != 20 || report[0] != 17 || report[2] != feature ||
-        state.len() != 8 || actions.len() != 9 { return 0 }
-    if report[3] == 16 && state[4] == 1 && state[7] == 0 {
-        state[5] += signed_delta(report[4], report[5])
-        state[6] += signed_delta(report[6], report[7])
-        let x = state[5]
-        let y = state[6]
+@repr(C) @derive(Copy, Eq)
+pub struct Press {
+    held: u16 = 0
+    x: i64 = 0
+    y: i64 = 0
+    latched: bool = false
+}
+
+pub fn thumb_down(state: Press) -> bool { (state.held & 16) != 0 }
+
+// The report contains the complete set of held buttons. Emit only new
+// edges. A direction fires once and consumes the gesture release.
+pub fn input(controls: Controls, feature: u8, report: [u8], mut state: Press, actions: [u8]) -> u64 {
+    if feature == 0 || report.len() != 20 || report[0] != 17 || report[2] != feature || actions.len() != 13 { return 0 }
+    if report[3] == 16 && controls.motion && thumb_down(state) && !state.latched {
+        state.x += signed_delta(report[4], report[5])
+        state.y += signed_delta(report[6], report[7])
+        let x = state.x
+        let y = state.y
         if magnitude(x) < 48 && magnitude(y) < 48 { return 0 }
         let slot: u64 = if magnitude(x) >= magnitude(y) {
             if x < 0 { 7 } else { 8 }
         } else {
             if y < 0 { 5 } else { 6 }
         }
-        state[7] = slot.to_i64()
+        state.latched = true
         return actions[slot].to_u64()
     }
     if report[3] != 0 { return 0 }
-    // Pack up to five simultaneous actions, one per byte.
-    let result: u64 = 0
-    for i in 0..5 {
-        let pressed: i64 = 0
-        for j in 0..4 {
-            let offset = 4 + j * 2
-            if control_id(report[offset], report[offset + 1]) == CONTROL_IDS[i] {
-                pressed = 1
-            }
+    let held: u16 = 0
+    for j in 0..4 {
+        let offset = 4 + j * 2
+        let cid = control_id(report[offset], report[offset + 1])
+        if control_slot(cid) is .Some(slot) {
+            if controls.ids[slot] == cid { held |= 1 << slot.to_u16() }
         }
-        if state[i] != pressed {
-            if i == 4 {
-                if pressed == 0 && state[7] == 0 { result = result * 256 + actions[4].to_u64() }
-                state[5] = 0
-                state[6] = 0
-                state[7] = 0
-            } else if pressed == 1 {
-                result = result * 256 + actions[i].to_u64()
-            }
-            state[i] = pressed
+    }
+    let changed = held ^ state.held
+    state.held = held
+    // At most four presses and a gesture release, one action per byte.
+    let result: u64 = 0
+    for slot in BUTTONS {
+        let bit: u16 = 1 << slot.to_u16()
+        if (changed & bit) == 0 { continue }
+        if slot == 4 {
+            if (held & bit) == 0 && !state.latched { result = result * 256 + actions[slot].to_u64() }
+            state.x = 0
+            state.y = 0
+            state.latched = false
+        } else if (held & bit) != 0 && actions[slot] != 0 {
+            result = result * 256 + actions[slot].to_u64()
         }
     }
     result
 }
 
-// The thumb is always diverted and swipes are decoded in software, so only the
-// first four slots switching to or from passthrough need a new handshake.
-pub fn same_diversion(old: [u8], next: [u8]) -> bool {
-    if old.len() != 9 || next.len() != 9 { return false }
-    for i in 0..4 {
-        if (old[i] == 0) != (next[i] == 0) { return false }
-    }
-    true
-}
-
 // Keep button edges and in-progress gestures across a software-only edit.
 // If the gesture itself changed, consume the rest of this press. Release
 // clears the latch just as it does after a completed swipe.
-pub fn update_gesture(mut state: [i64], old: [u8; 9], next: [u8; 9]) {
-    if state.len() != 8 || state[4] == 0 || state[7] != 0 { return }
+pub fn update_gesture(mut state: Press, old: [u8; 13], next: [u8; 13]) {
+    if !thumb_down(state) || state.latched { return }
     for i in 4..9 {
         if old[i] != next[i] {
-            state[7] = 4
+            state.latched = true
             return
         }
     }
@@ -149,63 +101,29 @@ pub fn key(action: u8) -> u16 {
     }
 }
 
-pub fn valid(actions: [u8]) -> bool {
-    if actions.len() != 9 { return false }
-    for i in 0..9 {
+priv fn valid_ids(actions: [u8]) -> bool {
+    for i in 0..actions.len() {
         if actions[i] > 16 { return false }
     }
     true
 }
 
 test "gesture fires once and consumes release" {
-    let state: [i64; 8] = [0; 8]
+    let state = Press {}
+    let controls = Controls { ids: [83, 86, 82, 196, 195, 0, 0, 0, 0, 0, 0, 0, 0], motion: true }
     let actions = defaults()
     let report: [u8; 20] = [0; 20]
     report[0] = 17
     report[2] = 9
     report[5] = 195
-    assert input(9, report, mut state, actions) == 0
+    assert input(controls, 9, report, mut state, actions) == 0
     report[3] = 16
     report[4] = 255
     report[5] = 208
-    assert input(9, report, mut state, actions) == 5
-    assert input(9, report, mut state, actions) == 0
+    assert input(controls, 9, report, mut state, actions) == 5
+    assert input(controls, 9, report, mut state, actions) == 0
     report[3] = 0
     report[4] = 0
     report[5] = 0
-    assert input(9, report, mut state, actions) == 0
-}
-
-// Skip controls that should keep their native press and release behavior.
-pub fn next_control(start: u8, actions: [u8]) -> u8 {
-    if actions.len() != 9 || start > 4 { return 5 }
-    for i in start.to_u64()..4 {
-        if actions[i] != 0 { return i.to_u8() }
-    }
-    4
-}
-
-// Return 0 for unrelated traffic, 255 for an error, or the resolved feature.
-// The software ID (9) identifies our requests on the shared Bluetooth link.
-pub fn reply(feature: u8, slot: u8, b: [u8]) -> u8 {
-    if b.len() < 7 || (b[0] != 16 && b[0] != 17) { return 0 }
-    let command: u8 = if feature == 0 { 9 } else { 57 }
-    if b[2] == 255 && b[3] == feature && b[4] == command { return 255 }
-    if b[2] != feature || b[3] != command { return 0 }
-    if feature == 0 {
-        return if b[4] == 0 { 255 } else { b[4] }
-    }
-    if slot.to_u64() >= CONTROL_IDS.len() || control_id(b[4], b[5]) != CONTROL_IDS[slot.to_u64()] { return 0 }
-    feature
-}
-
-test "only matching control acknowledgements advance setup" {
-    let profile = defaults()
-    assert next_control(2, profile) == 4
-    assert next_control(5, profile) == 5
-    let ack: Vec<u8> = [17, 255, 9, 57, 0, 195, 51]
-    assert reply(9, 4, ack) == 9
-    assert reply(9, 1, ack) == 0
-    let err: Vec<u8> = [17, 255, 255, 9, 57, 2, 0]
-    assert reply(9, 4, err) == 255
+    assert input(controls, 9, report, mut state, actions) == 0
 }

@@ -86,31 +86,39 @@ bool mx_bluetooth(void) {
     return (INT_PTR)ShellExecuteW(GetActiveWindow(), L"open", L"ms-settings:bluetooth", NULL, NULL, SW_SHOWNORMAL) > 32;
 }
 
-int mx_inventory(int vendor, int pid) {
-    WCHAR match[48];
-    swprintf_s(match, ARRAYSIZE(match), L"_VID&02%04X_PID&%04X", vendor, pid);
+// Enumerate each bus once, even when multiple PIDs share a model. Keep
+// the connected state if an older pairing is encountered later.
+bool mx_inventory(int vendor, const int *products, size_t count, int *states, size_t slots) {
+    if (slots != count) return false;
+    WCHAR prefix[32];
+    int n = swprintf_s(prefix, ARRAYSIZE(prefix), L"_VID&02%04X_PID&", vendor);
+    if (n < 0) return false;
     const WCHAR *buses[] = {L"BTHLEDEVICE", L"BTHENUM"};
-    int found = 0;
     for (size_t b = 0; b < ARRAYSIZE(buses); ++b) {
         HDEVINFO list = SetupDiGetClassDevsW(NULL, buses[b], NULL, DIGCF_ALLCLASSES);
-        if (list == INVALID_HANDLE_VALUE) return -1;
+        if (list == INVALID_HANDLE_VALUE) return false;
         SP_DEVINFO_DATA info = { .cbSize = sizeof(info) };
         for (DWORD i = 0; SetupDiEnumDeviceInfo(list, i, &info); ++i) {
             WCHAR id[MAX_DEVICE_ID_LEN];
             if (!SetupDiGetDeviceInstanceIdW(list, &info, id, ARRAYSIZE(id), NULL)) continue;
             CharUpperBuffW(id, (DWORD)wcslen(id));
-            if (!wcsstr(id, match)) continue;
-            found = 1;
-            ULONG flags, problem;
-            if (CM_Get_DevNode_Status(&flags, &problem, info.DevInst, 0) == CR_SUCCESS && (flags & DN_STARTED)) {
-                found = 2;
-                break;
+            const WCHAR *match = wcsstr(id, prefix);
+            if (!match) continue;
+            const WCHAR *hex = match + n;
+            if (wcsspn(hex, L"0123456789ABCDEF") != 4) continue;
+            int pid = (int)wcstoul(hex, NULL, 16);
+            for (size_t k = 0; k < count; ++k) {
+                if (products[k] != pid || states[k] == 2) continue;
+                ULONG flags, problem;
+                states[k] = CM_Get_DevNode_Status(&flags, &problem, info.DevInst, 0) == CR_SUCCESS &&
+                            (flags & DN_STARTED) ? 2 : 1;
             }
         }
+        bool ok = GetLastError() == ERROR_NO_MORE_ITEMS;
         SetupDiDestroyDeviceInfoList(list);
-        if (found == 2) break;
+        if (!ok) return false;
     }
-    return found;
+    return true;
 }
 
 static void wide(WCHAR *dest, int cap, const char *text, size_t len) {

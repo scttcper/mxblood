@@ -1,113 +1,114 @@
 namespace mxmap
 
-// Only Bluetooth variants that share the control layout in main.blood.
-// These model tags are internal. Tag 4 identifies the 3S.
+// Bluetooth IDs from the Options+ device catalog. Business, Mac and
+// refreshed versions of the same design share one card and profile.
 pub const LOGITECH: i32 = 0x046d
-// Presentation order only. Storage uses model_index regardless of this order.
-pub const MODELS: [u8; 2] = [4, 3]
+pub const MASTER: u8 = 1
+pub const MASTER_2S: u8 = 2
+pub const MASTER_3: u8 = 3
+pub const MASTER_3S: u8 = 4
+pub const MASTER_4: u8 = 5
+pub const ANYWHERE_2: u8 = 6
+pub const ANYWHERE_2S: u8 = 7
+pub const ANYWHERE_3: u8 = 8
+pub const ANYWHERE_3S: u8 = 9
+pub const VERTICAL: u8 = 10
+pub const ERGO: u8 = 11
+pub const ERGO_S: u8 = 12
+
+// Display order, independent of the stable selection slots on disk.
+pub const MODELS: [u8; 12] = [MASTER_4, MASTER_3S, MASTER_3, MASTER_2S, MASTER,
+    ANYWHERE_3S, ANYWHERE_3, ANYWHERE_2S, ANYWHERE_2, VERTICAL, ERGO_S, ERGO]
 
 @derive(Copy)
 pub struct Product { pid: i32, model: u8 }
 
-pub fn products() -> [Product; 3] {
+pub fn products() -> [Product; 23] {
     [
-        Product { pid: 0xb023, model: 3 },
-        Product { pid: 0xb034, model: 4 },
-        Product { pid: 0xb043, model: 4 }
+        Product { pid: 0xb012, model: MASTER },
+        Product { pid: 0xb017, model: MASTER },
+        Product { pid: 0xb01e, model: MASTER },
+        Product { pid: 0xb019, model: MASTER_2S },
+        Product { pid: 0xb023, model: MASTER_3 },
+        Product { pid: 0xb028, model: MASTER_3 },
+        Product { pid: 0xb034, model: MASTER_3S },
+        Product { pid: 0xb035, model: MASTER_3S },
+        Product { pid: 0xb043, model: MASTER_3S },
+        Product { pid: 0xb044, model: MASTER_3S },
+        Product { pid: 0xb042, model: MASTER_4 },
+        Product { pid: 0xb048, model: MASTER_4 },
+        Product { pid: 0xb013, model: ANYWHERE_2 },
+        Product { pid: 0xb018, model: ANYWHERE_2 },
+        Product { pid: 0xb01f, model: ANYWHERE_2 },
+        Product { pid: 0xb01a, model: ANYWHERE_2S },
+        Product { pid: 0xb025, model: ANYWHERE_3 },
+        Product { pid: 0xb02d, model: ANYWHERE_3 },
+        Product { pid: 0xb037, model: ANYWHERE_3S },
+        Product { pid: 0xb038, model: ANYWHERE_3S },
+        Product { pid: 0xb020, model: VERTICAL },
+        Product { pid: 0xb01d, model: ERGO },
+        Product { pid: 0xb03e, model: ERGO_S }
     ]
 }
 
 pub fn model_for_pid(pid: i32) -> u8 {
-    for product in products() {
-        if product.pid == pid && model_index(product.model).is_some() { return product.model }
-    }
+    for product in products() { if product.pid == pid { return product.model } }
     0
 }
 
 pub fn name(model: u8) -> str {
     match model {
-        3 => "MX Master 3"
-        4 => "MX Master 3S"
+        MASTER => "MX Master"
+        MASTER_2S => "MX Master 2S"
+        MASTER_3 => "MX Master 3"
+        MASTER_3S => "MX Master 3S"
+        MASTER_4 => "MX Master 4"
+        ANYWHERE_2 => "MX Anywhere 2"
+        ANYWHERE_2S => "MX Anywhere 2S"
+        ANYWHERE_3 => "MX Anywhere 3"
+        ANYWHERE_3S => "MX Anywhere 3S"
+        VERTICAL => "MX Vertical"
+        ERGO => "MX Ergo"
+        ERGO_S => "MX Ergo S"
         _ => "Unknown mouse"
     }
 }
 
-// These slot numbers belong to MXP1 and the status word. Unknown devices
-// must never select a real profile or overwrite the profile support flag.
+// Append only. The first two indices also belong to MXP1.
 pub fn model_index(model: u8) -> Option<u64> {
-    match model {
-        3 => .Some(0)
-        4 => .Some(1)
-        _ => .None
-    }
+    let order = [MASTER_3, MASTER_3S, MASTER, MASTER_2S, MASTER_4,
+        ANYWHERE_2, ANYWHERE_2S, ANYWHERE_3, ANYWHERE_3S, VERTICAL, ERGO, ERGO_S]
+    for i in 0..order.len() { if order[i] == model { return .Some(i) } }
+    .None
 }
 
-pub fn model_bit(model: u8) -> u8 {
+pub fn model_bit(model: u8) -> u16 {
     let .Some(index) = model_index(model) else { return 0 }
-    1 << index.to_u8()
+    1 << index.to_u16()
 }
 
-pub fn device_byte(word: u64, model: u8) -> u64 {
-    let .Some(index) = model_index(model) else { return 0 }
-    (word >> (index * 8)) & 255
+pub fn master(model: u8) -> bool { model >= MASTER && model <= MASTER_4 }
+
+pub fn tilts(model: u8) -> bool {
+    model == ANYWHERE_2 || model == ANYWHERE_2S || model == ERGO || model == ERGO_S
 }
 
-// Two physical mice can share one card. Show the lower known battery
-// level regardless of attachment order. Zero means telemetry is absent.
-pub fn with_device(word: u64, model: u8, charge: u8) -> u64 {
-    let .Some(index) = model_index(model) else { return word }
-    let old = device_byte(word, model)
-    let next = 128 | charge.to_u64()
-    if old > 128 && (charge == 0 || old <= next) { return word }
-    word ^ ((old ^ next) << (index * 8))
-}
-
-test "each Bluetooth PID has one mapping to a supported profile slot" {
+test "Bluetooth IDs, display models and storage slots form a consistent catalog" {
     for product in products() {
         let count: u64 = 0
         for item in products() { if product.pid == item.pid { count += 1 } }
         assert count == 1 && model_for_pid(product.pid) == product.model
-        let listed = false
-        for model in MODELS { if model == product.model { listed = true } }
-        assert listed && model_index(product.model).is_some()
+        assert model_bit(product.model) != 0
     }
-    assert model_for_pid(0xffff) == 0 && model_bit(0) == 0
-    assert model_bit(3) == 1 && model_bit(4) == 2
+    let used: u16 = 0
     for model in MODELS {
-        assert name(model) != "Unknown mouse"
+        let bit = model_bit(model)
+        assert bit != 0 && (used & bit) == 0 && name(model) != "Unknown mouse"
+        used |= bit
         let matched = false
         for item in products() { if item.model == model { matched = true } }
         assert matched
     }
-}
-
-test "each model has a unique MXP1 selection and a separate status byte" {
-    let used: u8 = 0
-    for model in MODELS {
-        let index = model_index(model).get()?
-        let bit = model_bit(model)
-        assert index < Profiles {}.selected.len() && private_id(model) < FIRST_NAMED
-        assert (used & bit) == 0 && (PROFILE_SUPPORT & (255u64 << (index * 8))) == 0
-        used |= bit
-    }
-}
-
-test "unknown tags never alias the 3S or the profile support flag" {
-    let value = with_device(PROFILE_SUPPORT, 4, 64)
-    for m in [0u8, 1, 5, 255] {
-        assert model_index(m).is_none() && model_bit(m) == 0
-        assert with_device(value, m, 22) == value && device_byte(value, m) == 0
-        assert !can_select(Profiles {}, m, 0)
-    }
-}
-
-test "duplicate models preserve charge and the other model and profile bits" {
-    let base = with_device(PROFILE_SUPPORT, 3, 48)
-    assert base == PROFILE_SUPPORT + 176
-    let both = with_device(base, 4, 55)
-    assert both == base + (183 << 8)
-    assert with_device(both, 4, 0) == both
-    assert with_device(with_device(base, 4, 0), 4, 55) == both
-    assert with_device(both, 4, 20) == with_device(with_device(base, 4, 20), 4, 55)
-    assert device_byte(with_device(both, 4, 20), 4) == 148
+    assert model_bit(3) == 1 && model_bit(4) == 2
+    assert model_for_pid(0xb031) == 0 && model_for_pid(0xb35b) == 0 && model_bit(0) == 0
 }

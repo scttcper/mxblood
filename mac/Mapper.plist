@@ -8,7 +8,7 @@
     <key>CFBundleExecutable</key><string>mxagent</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
-    <key>MXBloodProfileFormat</key><string>MXP1</string>
+    <key>MXBloodProfileFormat</key><string>MXP2</string>
     <key>LSBackgroundOnly</key><true/>
 </dict>
 </plist>

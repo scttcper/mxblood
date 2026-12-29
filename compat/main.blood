@@ -21,7 +21,7 @@ priv struct Row {
 priv struct Report {
     rows: Vec<Option<Row>> = []
     device: u8 = 0
-    controls: [Capability; 5] = [.Missing; 5]
+    controls: [Capability; 13] = [.Missing; 13]
 }
 
 priv fn packet(text: str, mut out: [u8; 20]) -> bool {
@@ -53,7 +53,7 @@ priv fn inspect(fixture: Fixture) -> Option<Report> {
         if q[1] != report.device { return .None }
         if function == 0 {
             let count = r[4].to_u64()
-            if count == 0 || (!report.rows.is_empty() && report.rows.len() != count) { return .None }
+            if count == 0 || count > 32 || (!report.rows.is_empty() && report.rows.len() != count) { return .None }
             if report.rows.is_empty() { report.rows = Vec.filled<Option<Row>>(count, .None) }
         } else if function == 1 {
             let index = q[4].to_u64()
@@ -66,7 +66,7 @@ priv fn inspect(fixture: Fixture) -> Option<Report> {
         let .Some(row) = item else { return .None }
         if slot_of(row) is .Some(i) {
             if report.controls[i] != .Missing { return .None }
-            report.controls[i] = if (row.flags[0] & 32) == 0 { .Fixed }
+            report.controls[i] = if (row.flags[0] & 0xa0) != 0x20 { .Fixed }
                 else if i == 4 && (row.flags[1] & 1) == 0 { .NoMotion }
                 else { .Ready }
         }
@@ -75,22 +75,18 @@ priv fn inspect(fixture: Fixture) -> Option<Report> {
 }
 
 priv fn slot_of(row: Row) -> Option<u64> {
-    let cid = mxmap.control_id(row.cid[0], row.cid[1])
-    for i in 0..mxmap.CONTROL_IDS.len() {
-        if mxmap.CONTROL_IDS[i] == cid { return .Some(i) }
-    }
-    .None
+    mxmap.control_slot(mxmap.control_id(row.cid[0], row.cid[1]))
 }
 
 // Keep device row order and both halves of every CID. Extra controls are
 // important when comparing a candidate layout with a supported one.
-priv fn table(report: Report) -> str {
+priv fn table(report: Report, model: u8 = 0) -> str {
     let target = if report.device == 255 { "direct" } else { "receiver" }
     let text = "Index\tCID\tTask\tFlags\tDivert\tRaw XY\tMXBlood\tTarget\n"
     for i in 0..report.rows.len() {
         let .Some(row) = report.rows[i] else { continue }
-        let name = if slot_of(row) is .Some(slot) { mxmap.control_name(slot) } else { "Unmapped" }
-        let divert = (row.flags[0] & 32) != 0
+        let name = if slot_of(row) is .Some(slot) { mxmap.control_name(slot, model) } else { "Unmapped" }
+        let divert = (row.flags[0] & 0xa0) == 0x20
         let raw = (row.flags[1] & 1) != 0
         text.push("$i\t0x${std.enc.hex_str(row.cid)}\t0x${std.enc.hex_str(row.task)}\t${std.enc.hex_str(row.flags)}\t$divert\t$raw\t$name\t$target\n")
     }
@@ -102,8 +98,15 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         let args = std.os.args()
         let details = !args.is_empty() && args[0] == "--table"
         let count: u64 = if details { 2 } else { 1 }
-        if args.len() != count {
-            std.sys.Stdio.eprintln("Usage: blood run compat.main -- [--table] reprogrammable-controls.json")
+        let model = mxmap.MASTER_3S
+        if args.len() == count + 1 {
+            model = 0
+            for m in mxmap.MODELS {
+                if std.text.eq_ignore_ascii_case(mxmap.name(m), args[count - 1]) { model = m }
+            }
+        }
+        if model == 0 || (args.len() != count && args.len() != count + 1) {
+            std.sys.Stdio.eprintln("Usage: blood run compat.main -- [--table] [model] reprogrammable-controls.json")
             return 64
         }
         let bytes = std.sys.Fs.read_regular_bounded(args[args.len() - 1], 1_048_576) catch {
@@ -119,19 +122,25 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             std.sys.Stdio.eprintln("Expected a complete, matching ReprogControlsV4 exchange table.")
             return 2
         }
-        let result: u8 = if report.controls == [.Ready; 5] { 0 } else { 1 }
+        let result: u8 = 0
+        for slot in mxmap.BUTTONS {
+            if !mxmap.supports(model, slot) { continue }
+            if slot == 4 && model == mxmap.MASTER && report.controls[slot] == .NoMotion { continue }
+            if report.controls[slot] != .Ready { result = 1 }
+        }
         if details {
-            std.sys.Stdio.write_out(table(report))?
+            std.sys.Stdio.write_out(table(report, model))?
             return result
         }
-        for i in 0..mxmap.CONTROL_IDS.len() {
+        for i in mxmap.BUTTONS {
+            if !mxmap.supports(model, i) { continue }
             let description = match report.controls[i] {
                 .Missing => "missing"
                 .Fixed => "no temporary diversion"
                 .NoMotion => "no raw XY motion"
                 .Ready => "OK"
             }
-            std.sys.Stdio.write_out("${mxmap.control_name(i)} (${mxmap.CONTROL_IDS[i]})  $description\n")?
+            std.sys.Stdio.write_out("${mxmap.control_name(i, model)}  $description\n")?
         }
         if report.device != 255 { std.sys.Stdio.write_out("Receiver capture. Bluetooth still needs a separate test.\n")? }
         std.sys.Stdio.write_out("This checks the control layout only. Verify the product ID and behavior on hardware.\n")?

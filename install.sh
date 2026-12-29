@@ -140,7 +140,7 @@ else
         fi
     else
         format=$(plutil -extract MXBloodProfileFormat raw "$dest/$helper/Contents/Info.plist" 2>/dev/null || true)
-        test "$format" = MXP1 || die "Profiles require a helper update. Quit MXBlood and run ./install.sh --replace-mapper."
+        test "$format" = MXP2 || die "Profiles require a helper update. Quit MXBlood and run ./install.sh --replace-mapper."
         # Prepare the editor signature against the exact current helper.
         # The installed Library directory stays in place throughout the update.
         if ! diff -qr "$src/$helper" "$dest/$helper" >/dev/null; then

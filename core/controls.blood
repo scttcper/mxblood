@@ -1,0 +1,139 @@
+namespace mxmap
+
+// Profile slots 5..8 are directions of the gesture button. The thumb
+// wheel is informational and never occupies a saved action or HID slot.
+pub const THUMB_WHEEL: u64 = 13
+pub const BUTTONS: [u64; 9] = [0, 1, 2, 3, 4, 9, 10, 11, 12]
+
+pub fn control_id(hi: u8, lo: u8) -> u16 { (hi.to_u16() << 8) | lo.to_u16() }
+
+pub fn control_name(slot: u64, model: u8 = 0) -> str {
+    match slot {
+        0 => "Rear button"
+        1 => "Front button"
+        2 => if model == ANYWHERE_2 || model == ANYWHERE_2S { "Middle button" } else { "Wheel click" }
+        3 => "Mode shift"
+        4 => "Gesture button"
+        5 => "Up"
+        6 => "Down"
+        7 => "Left"
+        8 => "Right"
+        9 => "Haptic panel"
+        10 => "Tilt left"
+        11 => "Tilt right"
+        12 => if model == ERGO || model == ERGO_S { "Precision button" } else { "DPI button" }
+        THUMB_WHEEL => "Thumb wheel"
+        _ => "Unknown control"
+    }
+}
+
+// The catalog controls the offline editor and bounds what the helper
+// will request. The live control table is authoritative for each mouse.
+pub fn supports(model: u8, slot: u64) -> bool {
+    if model_index(model).is_none() { return false }
+    match slot {
+        0 | 1 | 2 => true
+        3 => master(model) || model == ANYWHERE_3 || model == ANYWHERE_3S
+        4 | THUMB_WHEEL => master(model)
+        5 | 6 | 7 | 8 => master(model) && model != MASTER
+        9 => model == MASTER_4
+        10 | 11 => tilts(model)
+        12 => model == VERTICAL || model == ERGO || model == ERGO_S
+        _ => false
+    }
+}
+
+// No primary buttons, virtual gesture sources or Easy-Switch controls.
+// Keep the full 16-bit CID, including the high byte of the Master 4 panel.
+pub fn control_slot(cid: u16) -> Option<u64> {
+    match cid {
+        0x53 | 0xbd | 0xce | 0xdb => .Some(0)
+        0x56 | 0xcf => .Some(1)
+        0x52 => .Some(2)
+        0xc4 => .Some(3)
+        0xc3 | 0xd0 => .Some(4)
+        0x1a0 => .Some(9)
+        0x5b => .Some(10)
+        0x5d => .Some(11)
+        0xed | 0xfd => .Some(12)
+        _ => .None
+    }
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct Controls {
+    ids: [u16; 13] = [0; 13]
+    motion: bool = false
+}
+
+// ReprogControlsV4 getCtrlIdInfo flags: temporary diversion (low
+// byte bit 5), virtual (bit 7), raw XY (high byte bit 0).
+pub fn record_control(mut controls: Controls, model: u8, cid: u16, low: u8, high: u8) {
+    let .Some(slot) = control_slot(cid) else { return }
+    if (low & 0xa0) != 0x20 || !supports(model, slot) || controls.ids[slot] != 0 { return }
+    controls.ids[slot] = cid
+    if slot == 4 { controls.motion = (high & 1) != 0 }
+}
+
+// A partial firmware table replaces the charge field with a compact
+// missing-button mask. At most six physical buttons belong to any model.
+pub fn available(controls: Controls, model: u8) -> u64 {
+    let flags: u64 = if master(model) && !controls.motion { CLICK_ONLY } else { 0 }
+    let bit: u64 = 16
+    for slot in BUTTONS {
+        if !supports(model, slot) { continue }
+        if controls.ids[slot] == 0 { flags |= PARTIAL | bit }
+        bit = bit << 1
+    }
+    flags
+}
+
+// The editor uses the catalog offline and the reported subset online.
+// Some first-generation Master revisions support clicks but not raw XY.
+pub fn has_control(model: u8, slot: u64, live: u64) -> bool {
+    if live == 0 { return supports(model, slot) }
+    if slot >= 5 && slot <= 8 {
+        return (live & CLICK_ONLY) == 0 && has_control(model, 4, live)
+    }
+    if !supports(model, slot) { return false }
+    if (live & PARTIAL) == 0 || slot == THUMB_WHEEL { return true }
+    let bit: u64 = 16
+    for button in BUTTONS {
+        if button == slot { return (live & bit) == 0 }
+        if supports(model, button) { bit = bit << 1 }
+    }
+    false
+}
+
+pub fn divert(controls: Controls, slot: u64, actions: [u8]) -> bool {
+    controls.ids[slot] != 0 && (slot == 4 || actions[slot] != 0)
+}
+
+pub fn same_diversion(controls: Controls, old: [u8], next: [u8]) -> bool {
+    if old.len() != 13 || next.len() != 13 { return false }
+    for slot in BUTTONS {
+        if divert(controls, slot, old) != divert(controls, slot, next) { return false }
+    }
+    true
+}
+
+// Build one temporary setCidReporting command. Never change persistent
+// remaps. In particular the panel and wheel tilts are plain presses.
+pub fn request(controls: Controls, feature: u8, slot: u8, enable: bool, mut report: [u8]) -> bool {
+    if report.len() != 20 || slot.to_u64() >= controls.ids.len() { return false }
+    let cid = controls.ids[slot.to_u64()]
+    if cid == 0 || feature == 0 { return false }
+    for i in 0..20 { report[i] = 0 }
+    report[0] = 17
+    report[1] = 255
+    report[2] = feature
+    report[3] = 57
+    report[4] = (cid >> 8).to_u8()
+    report[5] = (cid & 255).to_u8()
+    report[6] = if slot == 4 && controls.motion {
+        if enable { 51 } else { 34 }
+    } else {
+        if enable { 3 } else { 2 }
+    }
+    true
+}

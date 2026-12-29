@@ -1,0 +1,97 @@
+namespace editor
+
+test "profile menus on the last scrolled row open the intended model in list and grid" {
+    let s = State { active: true, report: .ManyConnected }
+    for m in mxmap.MODELS { s.devices.known |= mxmap.model_bit(m) }
+    let area = ui.key("root").child("content")
+    let last = mxmap.MODELS[mxmap.MODELS.len() - 1]
+    for width in [970.0f32, 1338.0, 1770.0] {
+        for list in [false, true] {
+            s.list = list
+            s.queue.clear()
+            let scene = ui.Scene.open<Msg>(256, width, 620.0)
+            let sh = ui.FakeShell {}
+            let text = ui.OutlineText { advance: 6.7 }
+            let _ = scene.step_with(s, mut sh, text, draw)
+            let control = profile_control(s, last, width)
+            assert scene.rect_of(control).get()?.y > 620.0
+            scene.input_with(mut s, .Wheel { x: width * 0.5, y: 340.0, dy: 4096.0 }, draw, on)
+            let _ = scene.step_with(s, mut sh, text, draw)
+            assert scene.scroll_of(area) > 0.0
+            let r = scene.rect_of(control).get()?
+            assert r.y >= HEADER_HEIGHT && r.y + r.h <= 620.0
+            let x = r.x + r.w * 0.5
+            let y = r.y + r.h * 0.5
+            scene.input_with(mut s, .Down { x, y }, draw, on)
+            scene.input_with(mut s, .Up { x, y }, draw, on)
+            assert s.queue.len() == 1 && s.queue[0] == .Profiles(last)
+        }
+    }
+}
+
+test "model-specific actions persist, undo and reset independently on one shared profile" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, System, Session } {
+        std.sys.Fs.make_dir_all("models")?
+        let s = State { directory: "models" }
+        update(mut s, .Configure(mxmap.MASTER_4))
+        update(mut s, .Select(9))
+        update(mut s, .Picker)
+        assert s.picker && action_title(s) == "Action"
+        update(mut s, .Assign(10))
+        assert actions(s)[9] == 10 && assigned(s, 9) == mxmap.action_name(10)
+        update(mut s, .Undo)
+        assert actions(s)[9] == 0
+        update(mut s, .Assign(10))
+        update(mut s, .Select(7))
+        update(mut s, .Assign(14))
+        update(mut s, .Configure(mxmap.ERGO_S))
+        assert s.slot == 12 && !multi_gesture(s)
+        update(mut s, .Select(4))
+        update(mut s, .Select(9))
+        update(mut s, .Single)
+        assert s.slot == 12 && actions(s)[7] == 14
+        update(mut s, .Assign(3))
+        update(mut s, .Select(10))
+        update(mut s, .Assign(7))
+        update(mut s, .Select(11))
+        update(mut s, .Assign(8))
+        let reopened = State { directory: "models" }
+        read_library(mut reopened)
+        update(mut reopened, .Configure(mxmap.ANYWHERE_2S))
+        assert assigned(reopened, 2) == "Mouse default"
+        assert actions(reopened)[10] == 7 && actions(reopened)[11] == 8
+        update(mut reopened, .Reset)
+        assert actions(reopened)[10] == 0 && actions(reopened)[11] == 0
+        assert actions(reopened)[12] == 3 && actions(reopened)[7] == 14 && actions(reopened)[9] == 10
+        assert restored(reopened) == current(reopened)
+        update(mut reopened, .Configure(mxmap.MASTER_4))
+        update(mut reopened, .Reset)
+        assert actions(reopened)[9] == 0 && actions(reopened)[7] == 5 && actions(reopened)[12] == 3
+    }
+}
+
+test "a live firmware table replaces offline controls without leaving the picker on a hidden action" {
+    let s = State { page: .Setup, model: mxmap.MASTER_2S, slot: 7, picker: true, active: true }
+    let d = mxmap.Controls { ids: [83, 86, 82, 196, 195, 0, 0, 0, 0, 0, 0, 0, 0] }
+    track_devices(mut s, mxmap.with_device(0, s.model, 58, mxmap.available(d, s.model)))
+    assert !s.picker && s.slot == 4 && !multi_gesture(s)
+    assert visible_control(s, 4) && !visible_control(s, 7)
+    s.picker = true
+    d.ids[4] = 0
+    track_devices(mut s, mxmap.with_device(0, s.model, 58, mxmap.available(d, s.model)))
+    assert !s.picker && s.slot == 0 && !visible_control(s, 4)
+    assert known(s, s.model) && connected(s, s.model)
+    track_devices(mut s, mxmap.PROFILE_SUPPORT)
+    assert !connected(s, s.model) && known(s, s.model) && visible_control(s, 4)
+}
+
+test "Bluetooth display names identify the full catalog but reject unrelated generations" {
+    for m in mxmap.MODELS {
+        assert inventory_model(mxmap.name(m), "", "") == m
+        assert inventory_model("Wireless Mouse ${mxmap.name(m)}", "", "") == m
+        assert inventory_model("Logitech ${mxmap.name(m)} for Mac", "", "") == m
+    }
+    for unknown in ["MX Master 5", "MX Anywhere", "MX Keys", "MX Mastery", "MX Ergo SE", "MX Vertical 2"] {
+        assert inventory_model(unknown, "", "") == 0
+    }
+}

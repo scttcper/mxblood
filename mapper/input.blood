@@ -65,9 +65,9 @@ priv fn button_input(mut d: Mouse, b: [u8], actions: [u8]) -> u64 {
         d.motion_to_skip -= 1
         return 0
     }
-    let held = d.state[4] != 0
-    let batch = mxmap.input(d.feature, b, mut d.state, actions)
-    if !held && d.state[4] != 0 {
+    let held = mxmap.thumb_down(d.state)
+    let batch = mxmap.input(d.controls, d.feature, b, mut d.state, actions)
+    if d.controls.motion && !held && mxmap.thumb_down(d.state) {
         // On the 3S a single initial XY report can exceed the swipe
         // threshold on macOS. Windows can send a burst of up to four.
         d.motion_to_skip = if std.os.target() is .Windows { 4 } else { 1 }
@@ -81,18 +81,14 @@ priv fn handle(mut a: Agent, i: u64, b: [u8]) needs { Platform } {
     let .Some(index) = mxmap.model_index(d.model) else { return }
     let actions = a.mappings[index]
     if !d.ready {
-        let reply = mxmap.reply(d.feature, d.pending, b)
-        if reply == 0 { return }
-        if reply == 255 {
-            reject(mut d, actions, a.mode)
-        } else {
-            advance_setup(mut d, actions, reply, now_seconds())
-            if a.mode == .Probe || d.pending == 5 {
+        match advance_setup(mut d, actions, b, a.mode, now_seconds()) {
+            .Ignore => return
+            .Reject => reject(mut d)
+            .Ready => {
                 d.ready = true
-                battery_request(d)
-            } else if !send(d, d.pending, true) {
-                reject(mut d, actions, a.mode)
+                if a.mode != .Idle { battery_request(d) }
             }
+            .Send => { if !send_setup(mut d) { reject(mut d) } }
         }
         a.devices[i] = d
         if d.failed || d.ready {
@@ -148,7 +144,7 @@ pub fn attached(ctx: std.ffi.MutPtr<Agent>, result: i32, _manager: Ref, device: 
         if model == 0 { return }
         let a = ctx.read()
         for d in a.devices { if d.device == device { return } }
-        for i in 0..2 {
+        for i in 0..a.devices.len() {
             if a.devices[i].model == 0 {
                 a.devices[i] = Mouse { device, model }
                 begin(mut a.devices[i])
@@ -166,7 +162,7 @@ pub fn attached(ctx: std.ffi.MutPtr<Agent>, result: i32, _manager: Ref, device: 
 pub fn removed(ctx: std.ffi.MutPtr<Agent>, _result: i32, _manager: Ref, device: Ref) {
     provide { Platform, std.Unsafe } {
         let a = ctx.read()
-        for i in 0..2 {
+        for i in 0..a.devices.len() {
             if a.devices[i].device == device {
                 a.devices[i] = Mouse {}
                 ctx.write(a)
@@ -183,7 +179,7 @@ pub fn report(ctx: std.ffi.MutPtr<Agent>, result: i32, device: Ref, _kind: u32, 
     if result != 0 || !((id == 17 && length == 20) || (id == 16 && length == 7)) { return }
     provide { Platform, std.Unsafe } {
         let a = ctx.read()
-        for i in 0..2 {
+        for i in 0..a.devices.len() {
             if a.devices[i].device == device {
                 let packet: [u8; 20] = [0; 20]
                 for j in 0..length.to_u64() { packet[j] = bytes.read_at(j) }

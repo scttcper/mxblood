@@ -78,63 +78,64 @@ These are `vmmap` measurements on an M4 Max running macOS 27.3. The installed 0.
 
 ## Checking another mouse
 
-Start with a recorded [OpenLogi device fixture](https://github.com/AprilNEA/OpenLogi/tree/e5cfa3f7d76d1e41020e21cbcb1b66da7f32ce5e/fixtures/devices). For example, from the MXBlood checkout on a Mac with the GitHub CLI installed, run
+Use a recorded [OpenLogi control table](https://github.com/AprilNEA/OpenLogi/tree/6e55f3773c7e629d7a81d270532466c16395574d/fixtures/devices) to compare a mouse with the catalog. For example, run these commands in the checkout on a Mac with the GitHub CLI installed.
 
 ```sh
-capture=fixtures/devices/mx-master-3s-001/cases/reprogrammable-controls.json
-ref=e5cfa3f7d76d1e41020e21cbcb1b66da7f32ce5e
+capture=fixtures/devices/mx-master-4-001/cases/reprogrammable-controls.json
+ref=6e55f3773c7e629d7a81d270532466c16395574d
 mkdir -p build
 gh api "repos/AprilNEA/OpenLogi/contents/$capture?ref=$ref" --jq .content |
   base64 -D > build/controls.json
-blood run compat.main -- build/controls.json
-blood run compat.main -- --table build/controls.json > build/controls.tsv
+blood run compat.main -- "MX Master 4" build/controls.json
+blood run compat.main -- --table "MX Master 4" build/controls.json > build/controls.tsv
 ```
 
-The tool reads one local file, with a 1 MiB limit. It checks the feature lookup, control count and indexed responses against the same five control IDs the helper uses. It checks the temporary diversion and raw XY [flags](https://github.com/AprilNEA/OpenLogi/blob/e5cfa3f7d76d1e41020e21cbcb1b66da7f32ce5e/crates/openlogi-hidpp/src/feature/reprog_controls.rs). It never opens a mouse or changes the supported-device list.
+The optional model name defaults to MX Master 3S. The tool reads one local file of up to 1 MiB. It checks the feature lookup, control count and indexed replies, including both [flag bytes](https://github.com/AprilNEA/OpenLogi/blob/6e55f3773c7e629d7a81d270532466c16395574d/crates/openlogi-hidpp/src/feature/reprog_controls.rs). It never opens a mouse. The table preserves 16-bit control and task IDs, firmware order and the target address. Exit 0 means the expected layout matched, 1 means a control or capability was missing, 2 means the capture was invalid and 64 means the arguments were invalid.
 
-Use `--table` to compare layouts. Each tab-separated row preserves the original control index, 16-bit control ID, task ID and two flag bytes in wire order. `Divert` indicates temporary diversion and `Raw XY` indicates raw motion. `MXBlood` names a matching slot or shows `Unmapped` for an extra button. `Target` identifies a direct device address or receiver slot. A direct address alone does not verify Bluetooth. The tool still prints the whole table when a required control is missing.
+### Bluetooth catalog and evidence
 
-| Exit | Meaning |
-| --- | --- |
-| 0 | The recorded controls match. Verify transport and behavior separately. |
-| 1 | A required control, temporary diversion or thumb motion is missing. |
-| 2 | The file or capture is invalid or incomplete. |
-| 64 | The arguments are invalid. |
+The [Options+ catalog](https://assets.openlogi.org/index.json) supplies model IDs and artwork. The table lists the Bluetooth product IDs used in [core/devices.blood](../core/devices.blood). Business, Mac and refreshed variants with the same controls share a selection. Each model has a synthetic setup, input and restore test. Six layouts also matched recorded OpenLogi exchanges. A receiver recording verifies control IDs and flags only. Even a direct recording cannot establish that this build works over Bluetooth on a particular computer.
 
-These results describe the linked recordings. The only supported models are the MX Master 3 and 3S over Bluetooth.
+| Model | Bluetooth product IDs (hex) | Additional evidence |
+| --- | --- | --- |
+| MX Master | B012, B017, B01E | [Click-only firmware report](https://github.com/pwr-Solaar/Solaar/issues/1587) |
+| MX Master 2S | B019 | Receiver capture, 5 controls |
+| MX Master 3 | B023, B028 | Direct capture, 5 controls |
+| MX Master 3S | B034, B035, B043, B044 | Direct capture, 5 controls. A Mac Bluetooth probe also confirmed all five controls and raw XY on B034. |
+| MX Master 4 | B042, B048 | Receiver capture, 6 controls including the panel |
+| MX Anywhere 2 | B013, B018, B01F | [ReprogControlsV4 report](https://github.com/pwr-Solaar/Solaar/issues/283) |
+| MX Anywhere 2S | B01A | [Wheel tilt report](https://github.com/pwr-Solaar/Solaar/issues/1703) |
+| MX Anywhere 3 | B025, B02D | [Mode shift report](https://github.com/pwr-Solaar/Solaar/issues/1977) |
+| MX Anywhere 3S | B037, B038 | Direct capture, 4 controls |
+| MX Vertical | B020 | [DPI switch report](https://github.com/pwr-Solaar/Solaar/issues/3026) |
+| MX Ergo | B01D | Receiver capture, 6 controls including precision and tilt |
+| MX Ergo S | B03E | [DPI switch and tilt report](https://github.com/pwr-Solaar/Solaar/issues/3403) |
 
-| Recording | Target | Required controls | What to check next |
-| --- | --- | ---: | --- |
-| MX Master 3 and 3S | Direct | 5 of 5 | Use these as reference layouts. |
-| MX Master 2S | Receiver | 5 of 5 | Verify Bluetooth transport and product ID. |
-| MX Master 4 | Receiver | 5 of 5 | Verify Bluetooth and identify the extra `0x01a0` control. |
-| MX Anywhere 3S | Direct | 4 of 5 | No `0x00c3` gesture button. |
-| MX Ergo | Receiver | 3 of 5 | No `0x00c3` gesture button or `0x00c4` mode shift. |
+For a **read-only check on hardware**, pause shortcuts, pair the mouse directly over Bluetooth, and run the installed helper. On Windows use the [PowerShell probe](windows.md#read-only-hardware-check).
+
+```sh
+"/Applications/MXBlood.app/Contents/Library/LoginItems/MXBlood Shortcuts.app/Contents/MacOS/mxagent" --probe
+```
+
+The probe prints each responding model, its HID++ feature index, battery reading, thumb motion support and usable control IDs in decimal. Battery 0 means unavailable. It sends only discovery and battery queries. Exit 4 means no supported mouse completed discovery. Resume shortcuts in Settings after probing.
 
 ## Adding a Bluetooth product ID
 
-Start in [core/devices.blood](../core/devices.blood). The editor and the HID manager both use `products()`. The table covers Bluetooth Logitech devices with the existing MX Master layout.
+1. Confirm vendor `046D`, transport, product ID and vendor-defined HID usage. The editor can use the paired name for offline inventory. The helper requires a matching hardware ID.
+2. Check the [control table](../core/controls.blood) and [setup sequence](../mapper/handshake.blood). Read the complete ReprogControlsV4 (`1B04`) table before writing. Only known physical controls with temporary diversion qualify. Gesture directions require raw XY on the gesture control. The Master 4 panel (`01A0`) is a separate press.
+3. For a variant of an existing layout, add one row to `products()` and adjust its array length. For a new model, assign a unique tag, append a storage slot, version the profile layout and add a name, controls, [images](../editor/artwork.blood), [diagram anchors](../editor/diagram.blood) and replay tests. Keep storage order independent of display order.
+4. Run `./test.sh --ci`. Use `--setup --model=5` with the headless editor to render a specific model by its internal tag, or `--all` to check the entire inventory. On hardware, verify click and release, any swipes, passthrough, pause, sleep, reconnection and profile changes. If the helper crashes, power-cycle the mouse to clear temporary diversion.
 
-| Internal tag | Model | Product IDs | Profile selection index |
-| --- | --- | --- | --- |
-| 3 | MX Master 3 | `0xB023` | 0 |
-| 4 | MX Master 3S | `0xB034`, `0xB043` | 1 |
-
-1. Verify the physical device’s vendor (`0x046D`), Bluetooth transport, product ID and vendor-defined usage page. The editor can fall back to names for offline inventory. Only the helper’s hardware match can enable remapping.
-2. Verify ReprogControlsV4 (`0x1B04`) and [`CONTROL_IDS`](../core/main.blood). The rear, front, wheel click, mode shift and thumb controls use 83, 86, 82, 196 and 195 respectively. Gestures need raw motion on 195. Keep diversion temporary.
-3. For a verified variant of an existing model, add one `Product` row, increase the array length and add a matching inventory test in [editor/macos.blood](../editor/macos.blood). Verify renamed devices, missing IDs and conflicting vendors. Run the full suite.
-4. On hardware, check press and release, all four swipe directions, passthrough, pause, sleep and reconnect. Verify that pausing restores each button. If the helper crashes during a test, power-cycle the mouse to clear temporary diversion.
-
-A **new model** needs its own identity. The current helper tracks two simultaneous mice. The [MXP1 format](../core/profiles.blood) stores two model selections and the status word reserves two bytes for device readings followed by a profile support flag. Version those formats before adding a third independent selection. Check control layout, gestures, artwork and [diagram anchors](../editor/diagram.blood) against the hardware.
+The helper can track four live devices. Its [status word](../core/telemetry.blood) reports a model and charge for each, with an optional click-only flag. If firmware exposes fewer controls, the editor uses a missing-button mask in place of the charge. Two identical models share a card and the lower known charge.
 
 ## Settings and recovery
 
-The editor and helper share `~/Library/Application Support/MXMap/` for compatibility. On first use, the editor reads older `profile` and `gestures` records as Default. The first edit saves a versioned `profiles` snapshot and leaves those originals alone. The helper retains two nine-byte action maps.
+The editor and helper share `~/Library/Application Support/MXMap/` for compatibility. On first use, the editor reads older `profile` and `gestures` records as Default. The first edit saves a versioned `profiles` snapshot and leaves those originals alone. Both executables can read MXP1. The next edit writes MXP2, preserving named profiles, both legacy private copies and saved swipe directions. Use the updated helper and editor together. Older builds cannot read MXP2. Each profile stays at 64 bytes and the helper retains just 13 action bytes per model.
 
 The profile menu lists saved choices with the active one checked. **New Profile** uses the built-in button and gesture mappings, even if Default has changed. **Duplicate** copies the active buttons and saved gesture directions. Neither operation changes an existing profile. Previous model-only copies remain available as **Device Profile** on the corresponding device.
 
 The editor checks both legacy files before migration and the saved snapshot before later writes. It refuses to overwrite a damaged file or a newer edit. The helper keeps each model’s last valid mappings on a failed reload. If a file is damaged, preserve it before restoring a known-good copy. Choose **Reload Profiles** to resume editing.
 
-The helper holds the `session` file lock while active. [Status messages](../core/session.blood) are shared across the editor and helper so either can be upgraded separately. **Request Access…** asks macOS for permission. **Check Access** starts the helper without another prompt. The editor waits for a fresh reply when a retry returns the same denial. A saved status line by itself doesn’t prove a process is still running.
+The helper holds the `session` file lock while active. [Status messages](../core/session.blood) are shared across the editor and helper and profile saves require a compatible running helper when shortcuts are active. **Request Access…** asks macOS for permission. **Check Access** starts the helper without another prompt. The editor waits for a fresh reply when a retry returns the same denial. A saved status line by itself doesn’t prove a process is still running.
 
 The helper checks posting access before sending a batch of shortcuts. If macOS reports that access has been revoked, the helper attempts to restore the diverted controls, reports the denial and exits. This check does not wake the helper while idle.

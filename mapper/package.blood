@@ -1,6 +1,6 @@
 Package {
     name: "mapper"
-    version: "0.4.3"
+    version: "0.5.0"
     entry: "mapper.main"
     deps: [Dep { name: "mxmap" }]
     windows: Windows { product: "MXBlood", description: "MXBlood Shortcuts" }

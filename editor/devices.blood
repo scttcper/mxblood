@@ -39,11 +39,11 @@ priv fn connection(mut v: ui.View<Msg>, active: bool) {
 
 priv fn mouse_image(s: State, mut v: ui.View<Msg>, model: u8, side: bool, height: f32, dim: bool) {
     let image_id = s.art[art_index(s, model, side)]
-    let width = height * (if side { 636.0 } else { 691.0 }) / 1024.0
+    let width = height * photo_ratio(model, side)
     if image_id.is_none() {
-        symbol(mut v, "fallback", "computermouse", 80.0, muted())
+        symbol(mut v, if side { "side-fallback" } else { "fallback" }, "computermouse", 80.0, muted())
     } else {
-        v.image_styled("photo", ui.Size { w: width, h: height }, image_id, v.style(ui.Style { opacity: if dim { 0.86 } else { 1.0 } }))
+        v.image_styled(if side { "side-photo" } else { "photo" }, ui.Size { w: width, h: height }, image_id, v.style(ui.Style { opacity: if dim { 0.86 } else { 1.0 } }))
     }
 }
 
@@ -69,7 +69,9 @@ priv fn card(s: State, mut v: ui.View<Msg>, model: u8) {
     if s.list {
         v.row("$model", ui.Box { max_w: 886.0, h: fixed(96.0), align: .Center, style }) { mut v =>
             v.row("open", ui.Box { h: .Fill, gap: 20.0, align: .Center, pad: ui.Insets.xy(22.0, 0.0), style: link }) { mut v =>
-                mouse_image(s, mut v, model, false, 68.0, !active)
+                v.col("preview", ui.Box { w: fixed(54.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    mouse_image(s, mut v, model, false, 68.0, !active)
+                }
                 v.col("name", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
                     text(mut v, "title", title, 17.0, ui.FACE_SEMIBOLD, ink())
                     v.row("info", ui.Box { w: .Hug, h: fixed(21.0), gap: 12.0, align: .Center }) { mut v =>
@@ -110,15 +112,17 @@ priv fn card(s: State, mut v: ui.View<Msg>, model: u8) {
     }
 }
 
-priv fn cards(s: State, mut v: ui.View<Msg>) {
-    for model in mxmap.MODELS {
-        if known(s, model) { card(s, mut v, model) }
-    }
+// Keep the profile popup anchored to the same row the grid rendered.
+priv fn grid_columns(width: f32) -> u64 {
+    std.num.max<u64>(1, ((width - 48.0 + CARD_GAP) / (CARD_WIDTH + CARD_GAP)).to_u64())
 }
 
+priv fn grid_key(row: u64) -> str { if row == 0 { "grid" } else { "grid-$row" } }
+
 priv fn devices(s: State, mut v: ui.View<Msg>) {
-    let total: u64 = 0
-    for model in mxmap.MODELS { if known(s, model) { total += 1 } }
+    let models: Vec<u8> = []
+    for model in mxmap.MODELS { if known(s, model) { models.push(model) } }
+    let total = models.len()
     let count = if total == 0 { "No devices" } else if total == 1 { "1 device" } else { "$total devices" }
     v.row("header", header()) { mut v =>
         page_title(mut v, "Devices", count)
@@ -128,19 +132,28 @@ priv fn devices(s: State, mut v: ui.View<Msg>) {
         button(mut v, "pair", "plus", "Add Device", total == 0, .Pair)
     }
     rule(mut v, "header-line")
-    v.col("content", ui.Box { h: .Fill, gap: 18.0, pad: ui.Insets.all(24.0), align: .Center }) { mut v =>
-        if s.list {
-            cards(s, mut v)
-        } else {
-            v.row("grid", ui.Box { gap: CARD_GAP, justify: .Center }) { mut v =>
-                cards(s, mut v)
-            }
+    if total == 0 {
+        v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
+            symbol(mut v, "mouse", "computermouse", 44.0, blue())
+            text(mut v, "title", "Connect an MX mouse over Bluetooth", 18.0, ui.FACE_SEMIBOLD, ink())
+            text(mut v, "families", "MX Master, MX Anywhere 2 or later, MX Vertical and MX Ergo", 14.0, ui.FACE_REGULAR, muted())
+            button(mut v, "reload", "arrow.clockwise", "Refresh devices", false, .Refresh)
         }
-        if total == 0 {
-            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
-                symbol(mut v, "mouse", "computermouse", 44.0, blue())
-                text(mut v, "title", "Connect an MX Master 3 or 3S", 18.0, ui.FACE_SEMIBOLD, ink())
-                button(mut v, "reload", "arrow.clockwise", "Refresh devices", false, .Refresh)
+        return
+    }
+    let columns = std.num.min<u64>(total, grid_columns(v.vp().w))
+    let width = if s.list { 886.0 } else { columns.to_f32() * (CARD_WIDTH + CARD_GAP) - CARD_GAP }
+    let inset = std.num.max<f32>(24.0, (v.vp().w - width) * 0.5)
+    v.scroll("content", ui.Box { h: .Fill, gap: CARD_GAP, pad: ui.Insets.xy(inset, 24.0) }) { mut v =>
+        if s.list {
+            for model in models { card(s, mut v, model) }
+        } else {
+            for row in 0..((total + columns - 1) / columns) {
+                let first = row * columns
+                let end = std.num.min<u64>(total, first + columns)
+                v.row(grid_key(row), ui.Box { max_w: width, gap: CARD_GAP, h: fixed(CARD_HEIGHT) }) { mut v =>
+                    for i in first..end { card(s, mut v, models[i]) }
+                }
             }
         }
     }

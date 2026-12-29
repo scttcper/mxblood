@@ -3,9 +3,19 @@ namespace editor
 // Render a repeatable example without consulting the host’s Bluetooth list,
 // profiles, login item or running shortcut helper.
 priv fn preview(mut s: State, args: Vec<str>) {
-    s.devices = Inventory { known: 3, connected: 2 }
     s.active = true
-    s.device_status = mxmap.with_device(mxmap.PROFILE_SUPPORT, 4, 55)
+    s.model = mxmap.MASTER_4
+    for model in mxmap.MODELS {
+        if args.contains("--model=$model") { s.model = model }
+    }
+    s.devices.connected = mxmap.model_bit(s.model)
+    s.devices.known = s.devices.connected | mxmap.model_bit(mxmap.ERGO_S)
+    if args.contains("--all") {
+        for model in mxmap.MODELS { s.devices.known |= mxmap.model_bit(model) }
+    }
+    let flags: u64 = if s.model == mxmap.MASTER { mxmap.CLICK_ONLY } else { 0 }
+    s.device_status = mxmap.with_device(mxmap.PROFILE_SUPPORT, s.model, 55, flags)
+    s.slot = first_control(s)
     s.report = .Connected
     s.login = 1
     s.list = args.contains("--list")
@@ -14,7 +24,10 @@ priv fn preview(mut s: State, args: Vec<str>) {
     if args.contains("--settings") { s.page = .Settings }
     if args.contains("--add") { s.page = .Add }
     if args.contains("--guide") { s.page = .Guide }
-    if args.contains("--offline") { s.model = 3 }
+    if args.contains("--offline") {
+        s.model = mxmap.ERGO_S
+        s.slot = first_control(s)
+    }
     if args.contains("--fresh") || args.contains("--denied") || args.contains("--paused") {
         s.active = false
         s.report = if args.contains("--denied") { .Denied } else if args.contains("--paused") { .Stopped } else { .Unknown }
@@ -34,12 +47,17 @@ priv fn preview(mut s: State, args: Vec<str>) {
         let title = if long { "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW" } else { "Work" }
         s.profiles.count = 4
         s.profiles.entries[3] = named_entry(mxmap.Profile {}, title)
-        s.profiles.selected = if long { [3, 3] } else { [0, 3] }
+        if mxmap.model_index(s.model) is .Some(index) { s.profiles.selected[index] = 3 }
+        if long {
+            if mxmap.model_index(mxmap.ERGO_S) is .Some(index) { s.profiles.selected[index] = 3 }
+        } else {
+            s.devices.known |= mxmap.model_bit(mxmap.ANYWHERE_3S) | mxmap.model_bit(mxmap.VERTICAL)
+        }
     }
     if args.contains("--alert") { s.error = "Couldn’t update your shortcuts. Try again." }
     if args.contains("--edited") {
         s.undo = .Some(current(s))
         let id = selected(s)
-        s.profiles.entries[id].actions = [5, 5, 5, 5, 5, 5, 5, 5, 5]
+        s.profiles.entries[id].actions = [5, 5, 5, 5, 5, 5, 5, 5, 5, 0, 0, 0, 0]
     }
 }

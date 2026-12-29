@@ -9,6 +9,7 @@
 /mxmap
 /.tools/
 /.tools.*/
+*.cer
 *.p12
 *.p8
 *.keychain-db
